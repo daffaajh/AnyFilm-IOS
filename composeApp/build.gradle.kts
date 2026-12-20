@@ -20,6 +20,10 @@ kotlin {
                 baseName = "ComposeApp"
                 isStatic = true
             }
+            // Ktor engine per iOS target (avoids depending on the intermediate iosMain source set).
+            iosTarget.compilations.getByName("main").defaultSourceSet.dependencies {
+                implementation(libs.ktor.client.darwin)
+            }
         }
     }
 
@@ -38,12 +42,6 @@ kotlin {
         desktopMain.dependencies {
             implementation(compose.desktop.currentOs)
             implementation(libs.ktor.client.cio)
-        }
-        if (hostIsMac) {
-            val iosMain by getting
-            iosMain.dependencies {
-                implementation(libs.ktor.client.darwin)
-            }
         }
     }
 }
