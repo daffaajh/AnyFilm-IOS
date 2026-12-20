@@ -1,0 +1,156 @@
+package com.anyfilm.app.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.text.style.TextOverflow
+import com.anyfilm.app.data.ArchiveApi
+import com.anyfilm.app.data.Movie
+import com.anyfilm.app.data.MovieDetail
+import com.anyfilm.app.theme.CanvasDark
+import com.anyfilm.app.theme.EditorialType
+import com.anyfilm.app.theme.HairlineDark
+import com.anyfilm.app.theme.Spacing
+import com.anyfilm.app.theme.TextHeadline
+import com.anyfilm.app.theme.TextSecondary
+import com.anyfilm.app.ui.components.DarkPill
+import com.anyfilm.app.ui.components.ErrorBlock
+import com.anyfilm.app.ui.components.LoadingBlock
+import com.anyfilm.app.ui.components.MediaThumb
+import com.anyfilm.app.ui.components.PosterCard
+import com.anyfilm.app.ui.components.SectionEyebrow
+
+@Composable
+fun DetailScreen(
+    movie: Movie,
+    onBack: () -> Unit,
+    onPlay: (String) -> Unit,
+    onOpen: (Movie) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var detail by remember(movie.id) { mutableStateOf<MovieDetail?>(null) }
+    var related by remember(movie.id) { mutableStateOf<List<Movie>>(emptyList()) }
+    var loading by remember(movie.id) { mutableStateOf(true) }
+    var error by remember(movie.id) { mutableStateOf<String?>(null) }
+    var reload by remember(movie.id) { mutableStateOf(0) }
+
+    LaunchedEffect(movie.id, reload) {
+        loading = true
+        error = null
+        runCatching { ArchiveApi.detail(movie.id) }
+            .onSuccess { detail = it }
+            .onFailure { error = it.message ?: "Network error" }
+        runCatching { ArchiveApi.home() }
+            .onSuccess { list -> related = list.filter { it.id != movie.id }.take(6) }
+        loading = false
+    }
+
+    Column(
+        modifier
+            .fillMaxSize()
+            .background(CanvasDark)
+            .verticalScroll(rememberScrollState()),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Spacing.lg, vertical = Spacing.md),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "‹ Back",
+                style = EditorialType.bodySm,
+                color = TextSecondary,
+                modifier = Modifier.clickable(onClick = onBack),
+            )
+        }
+        HorizontalDivider(color = HairlineDark)
+
+        when {
+            loading -> LoadingBlock()
+            error != null -> ErrorBlock(error!!) { reload++ }
+            detail == null -> LoadingBlock(label = "No details")
+            else -> {
+                val info = detail!!
+                Column(Modifier.padding(horizontal = Spacing.lg)) {
+                    Spacer(Modifier.height(Spacing.lg))
+                    MediaThumb(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RectangleShape,
+                        imageUrl = info.movie.posterUrl,
+                        label = movie.year,
+                    )
+                    Spacer(Modifier.height(Spacing.lg))
+                    Text(info.movie.title, style = EditorialType.headlineLg, color = TextHeadline)
+                    Spacer(Modifier.height(Spacing.xs))
+                    Text(
+                        text = listOfNotNull(movie.year, info.sizeHint?.let { "MP4" }).joinToString(" · "),
+                        style = EditorialType.caption,
+                        color = TextSecondary,
+                    )
+
+                    Spacer(Modifier.height(Spacing.lg))
+                    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
+                        if (info.streamUrl != null) {
+                            DarkPill("Play") { onPlay(info.streamUrl) }
+                        } else {
+                            DarkPill("No stream") {}
+                        }
+                        DarkPill("Download") {}
+                        DarkPill("Cast") {}
+                    }
+
+                    if (info.description.isNotBlank()) {
+                        Spacer(Modifier.height(Spacing.xl))
+                        Text(
+                            text = info.description,
+                            style = EditorialType.body,
+                            color = TextSecondary,
+                            maxLines = 12,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    if (related.isNotEmpty()) {
+                        Spacer(Modifier.height(Spacing.xxl))
+                        SectionEyebrow("More like this")
+                        Spacer(Modifier.height(Spacing.lg))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
+                            items(related) { item ->
+                                PosterCard(
+                                    title = item.title,
+                                    meta = item.year ?: "",
+                                    posterUrl = item.posterUrl,
+                                    onClick = { onOpen(item) },
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(Spacing.huge))
+                }
+            }
+        }
+    }
+}

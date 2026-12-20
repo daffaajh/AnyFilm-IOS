@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -53,7 +54,7 @@ import com.anyfilm.app.theme.TextSecondary
 // ── Masthead ─────────────────────────────────────────────────────────────
 
 @Composable
-fun Masthead(modifier: Modifier = Modifier) {
+fun Masthead(modifier: Modifier = Modifier, onSearch: () -> Unit = {}) {
     Column(modifier.fillMaxWidth().background(CanvasDark)) {
         Row(
             modifier = Modifier
@@ -84,7 +85,7 @@ fun Masthead(modifier: Modifier = Modifier) {
             Spacer(Modifier.weight(1f))
             LiveBadge()
             Spacer(Modifier.width(Spacing.md))
-            DarkPill("Search")
+            DarkPill("Search", onClick = onSearch)
         }
         HorizontalDivider(color = HairlineDark)
     }
@@ -209,12 +210,17 @@ fun MediaThumb(
     modifier: Modifier = Modifier,
     shape: Shape = CardShape,
     label: String? = null,
+    imageUrl: String? = null,
 ) {
     Box(
         modifier = modifier.clip(shape).background(SurfaceHigher).aspectRatio(16f / 9f),
         contentAlignment = Alignment.Center,
     ) {
-        PlayMark(Modifier.size(32.dp))
+        if (imageUrl != null) {
+            NetworkImage(url = imageUrl, modifier = Modifier.fillMaxSize())
+        } else {
+            PlayMark(Modifier.size(32.dp))
+        }
         if (label != null) {
             Text(
                 text = label,
@@ -227,10 +233,10 @@ fun MediaThumb(
 }
 
 @Composable
-fun LeadStory(title: String, meta: String, modifier: Modifier = Modifier) {
-    Column(modifier) {
+fun LeadStory(title: String, meta: String, modifier: Modifier = Modifier, imageUrl: String? = null, onClick: () -> Unit = {}) {
+    Column(modifier.clickable(onClick = onClick)) {
         // Article imagery stays square-cornered.
-        MediaThumb(Modifier.fillMaxWidth(), shape = RectangleShape)
+        MediaThumb(Modifier.fillMaxWidth(), shape = RectangleShape, imageUrl = imageUrl)
         Spacer(Modifier.height(Spacing.md))
         Text(title, style = EditorialType.headlineLg, color = TextHeadline)
         Spacer(Modifier.height(Spacing.xs))
@@ -244,8 +250,10 @@ fun PosterCard(
     meta: String,
     modifier: Modifier = Modifier,
     badge: String? = null,
+    posterUrl: String? = null,
+    onClick: () -> Unit = {},
 ) {
-    Column(modifier.width(132.dp)) {
+    Column(modifier.width(132.dp).clickable(onClick = onClick)) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -254,7 +262,11 @@ fun PosterCard(
                 .background(SurfaceHigher),
             contentAlignment = Alignment.Center,
         ) {
-            PlayMark(Modifier.size(28.dp), tint = Slate)
+            if (posterUrl != null) {
+                NetworkImage(url = posterUrl, modifier = Modifier.fillMaxSize())
+            } else {
+                PlayMark(Modifier.size(28.dp), tint = Slate)
+            }
             if (badge != null) {
                 Text(
                     text = badge,
@@ -283,10 +295,13 @@ fun PosterCard(
 }
 
 @Composable
-fun MostPopularRow(rank: Int, title: String, meta: String, modifier: Modifier = Modifier) {
+fun MostPopularRow(rank: Int, title: String, meta: String, modifier: Modifier = Modifier, onClick: () -> Unit = {}) {
     Column(modifier) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = Spacing.lg),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(vertical = Spacing.lg),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(

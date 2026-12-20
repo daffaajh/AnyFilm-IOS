@@ -12,95 +12,101 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import com.anyfilm.app.data.ArchiveApi
+import com.anyfilm.app.data.Movie
+import com.anyfilm.app.data.TrendingTopics
 import com.anyfilm.app.theme.CanvasDark
-import com.anyfilm.app.theme.RailRed
-import com.anyfilm.app.theme.RailTeal
 import com.anyfilm.app.theme.Spacing
 import com.anyfilm.app.ui.components.BreakingBand
-import com.anyfilm.app.ui.components.ContinueWatchingCard
+import com.anyfilm.app.ui.components.ErrorBlock
 import com.anyfilm.app.ui.components.LeadStory
+import com.anyfilm.app.ui.components.LoadingBlock
 import com.anyfilm.app.ui.components.Masthead
 import com.anyfilm.app.ui.components.MostPopularRow
 import com.anyfilm.app.ui.components.PosterCard
 import com.anyfilm.app.ui.components.SectionEyebrow
-import com.anyfilm.app.ui.components.SectionRail
-import com.anyfilm.app.ui.components.TopicRow
 import com.anyfilm.app.ui.components.TrendingStrip
 
-private data class MockTitle(val title: String, val meta: String)
-
-private val MustWatch = listOf(
-    MockTitle("Nightfall Protocol", "Action · 2026 · 8.1"),
-    MockTitle("Paper Lanterns", "Drama · 2025 · 7.8"),
-    MockTitle("Jujutsu Kaisen", "Anime · S2 · 9.0"),
-    MockTitle("The Long Coast", "Documentary · 2024 · 8.3"),
-    MockTitle("Red Meridian", "Sci-Fi · 2026 · 8.6"),
-)
-
-private val MostPopular = listOf(
-    MockTitle("The Perfect Storm", "Thriller · 2025"),
-    MockTitle("Kota Tenggelam", "Drama · 2026"),
-    MockTitle("Orbit 7", "Sci-Fi · 2024"),
-    MockTitle("Sunset Boulevard", "Classic · 1950"),
-)
-
 @Composable
-fun HomeScreen(modifier: Modifier = Modifier) {
+fun HomeScreen(
+    onSearch: () -> Unit = {},
+    onOpen: (Movie) -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    var movies by remember { mutableStateOf<List<Movie>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var reload by remember { mutableStateOf(0) }
+
+    LaunchedEffect(reload) {
+        loading = true
+        error = null
+        runCatching { ArchiveApi.home() }
+            .onSuccess { movies = it }
+            .onFailure { error = it.message ?: "Network error" }
+        loading = false
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(CanvasDark)
             .verticalScroll(rememberScrollState()),
     ) {
-        Masthead()
-        TrendingStrip(listOf("Dune", "Jujutsu Kaisen", "Castle", "AniFam"))
-        BreakingBand("Final Liga Champions malam ini — siaran langsung")
+        Masthead(onSearch = onSearch)
+        TrendingStrip(TrendingTopics)
+        BreakingBand("Public-domain films from the Internet Archive")
 
         Column(Modifier.padding(horizontal = Spacing.lg)) {
-            Spacer(Modifier.height(Spacing.xl))
-            LeadStory(
-                title = "The Last Signal",
-                meta = "2026 · Sci-Fi · 2h 14m · Rating 8.4",
-            )
-
-            Spacer(Modifier.height(Spacing.xxl))
-            SectionEyebrow("Must Watch")
-            Spacer(Modifier.height(Spacing.lg))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
-                items(MustWatch) { item ->
-                    PosterCard(
-                        title = item.title,
-                        meta = item.meta,
-                        badge = if (item.title == "Jujutsu Kaisen") "NEW" else null,
+            when {
+                loading -> LoadingBlock()
+                error != null -> ErrorBlock(error!!) { reload++ }
+                movies.isEmpty() -> LoadingBlock(label = "No titles found")
+                else -> {
+                    val featured = movies.first()
+                    Spacer(Modifier.height(Spacing.xl))
+                    LeadStory(
+                        title = featured.title,
+                        meta = featured.year ?: "Feature film",
+                        imageUrl = featured.posterUrl,
+                        onClick = { onOpen(featured) },
                     )
+
+                    Spacer(Modifier.height(Spacing.xxl))
+                    SectionEyebrow("Must Watch")
+                    Spacer(Modifier.height(Spacing.lg))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
+                        items(movies) { item ->
+                            PosterCard(
+                                title = item.title,
+                                meta = item.year ?: "",
+                                posterUrl = item.posterUrl,
+                                onClick = { onOpen(item) },
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(Spacing.xxl))
+                    SectionEyebrow("Most Popular")
+                    Spacer(Modifier.height(Spacing.sm))
+                    movies.take(6).forEachIndexed { index, item ->
+                        MostPopularRow(
+                            rank = index + 1,
+                            title = item.title,
+                            meta = item.year ?: "Feature film",
+                            onClick = { onOpen(item) },
+                        )
+                    }
+
+                    Spacer(Modifier.height(Spacing.huge))
                 }
             }
-
-            Spacer(Modifier.height(Spacing.xxl))
-            SectionEyebrow("Live Now")
-            Spacer(Modifier.height(Spacing.lg))
-            SectionRail("Sports · 12 channels live", RailTeal)
-            Spacer(Modifier.height(Spacing.md))
-            SectionRail("News · 8 channels live", RailRed)
-            Spacer(Modifier.height(Spacing.md))
-            TopicRow(listOf("Football", "Basketball", "Cricket", "MotoGP"))
-
-            Spacer(Modifier.height(Spacing.xxl))
-            ContinueWatchingCard(
-                title = "Jujutsu Kaisen · S2E5",
-                subtitle = "Sisa 12 menit · 62% selesai",
-                progress = 0.62f,
-            )
-
-            Spacer(Modifier.height(Spacing.xxl))
-            SectionEyebrow("Most Popular")
-            Spacer(Modifier.height(Spacing.sm))
-            MostPopular.forEachIndexed { index, item ->
-                MostPopularRow(rank = index + 1, title = item.title, meta = item.meta)
-            }
-
-            Spacer(Modifier.height(Spacing.huge))
         }
     }
 }
