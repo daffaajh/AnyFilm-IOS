@@ -107,6 +107,8 @@ jobs:
             -sdk iphonesimulator \
             -derivedDataPath build/Sim \
             CODE_SIGNING_ALLOWED=NO \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
             build
 
       - name: Launch in simulator
