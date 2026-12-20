@@ -1,6 +1,7 @@
 package com.anyfilm.app.data.provider
 
 import com.anyfilm.app.data.Movie
+import com.anyfilm.app.data.network.createHttpClient
 import com.anyfilm.app.util.hmacMd5
 import com.anyfilm.app.util.md5Hex
 import io.ktor.client.HttpClient
@@ -55,12 +56,7 @@ class MovieBoxClient(private val region: String = "ID") {
         val RETRY_CODES = setOf(403, 404, 406, 407, 429, 500, 502, 503, 504)
     }
 
-    private val http = HttpClient {
-        install(HttpTimeout) {
-            requestTimeoutMillis = 20_000
-            connectTimeoutMillis = 15_000
-        }
-    }
+    private val http = createHttpClient()
 
     private var token: String? = null
     private var hostIndex = 0

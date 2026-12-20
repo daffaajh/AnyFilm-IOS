@@ -1,5 +1,6 @@
 package com.anyfilm.app.data
 
+import com.anyfilm.app.data.network.createHttpClient
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.get
@@ -76,12 +77,7 @@ object ArchiveApi {    private val json = Json {
         isLenient = true
     }
 
-    private val client = HttpClient {
-        install(HttpTimeout) {
-            requestTimeoutMillis = 20_000
-            connectTimeoutMillis = 15_000
-        }
-    }
+    private val client = createHttpClient()
 
     private suspend fun searchRaw(query: String, rows: Int): List<SearchDoc> {
         val text = client.get("https://archive.org/advancedsearch.php") {
