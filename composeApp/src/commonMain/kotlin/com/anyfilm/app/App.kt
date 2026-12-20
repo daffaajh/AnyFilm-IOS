@@ -26,7 +26,7 @@ sealed interface Route {
     data object Downloads : Route
     data object Profile : Route
     data class Detail(val movie: Movie) : Route
-    data class Player(val movie: Movie, val streamUrl: String) : Route
+    data class Player(val title: String, val streamUrl: String) : Route
 }
 
 private val Tabs = listOf(Route.Home, Route.Search, Route.Downloads, Route.Profile)
@@ -56,19 +56,21 @@ fun App() {
                         onOpen = { push(Route.Detail(it)) },
                     )
 
-                    Route.Downloads -> DownloadsScreen()
+                    Route.Downloads -> DownloadsScreen(
+                        onPlay = { title, path -> push(Route.Player(title, path)) },
+                    )
 
                     Route.Profile -> ProfileScreen()
 
                     is Route.Detail -> DetailScreen(
                         movie = current.movie,
                         onBack = pop,
-                        onPlay = { push(Route.Player(current.movie, it)) },
+                        onPlay = { push(Route.Player(current.movie.title, it)) },
                         onOpen = { push(Route.Detail(it)) },
                     )
 
                     is Route.Player -> PlayerScreen(
-                        title = current.movie.title,
+                        title = current.title,
                         streamUrl = current.streamUrl,
                         onBack = pop,
                     )

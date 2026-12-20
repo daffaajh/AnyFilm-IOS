@@ -21,6 +21,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,6 +31,7 @@ import com.anyfilm.app.data.ArchiveApi
 import com.anyfilm.app.data.Movie
 import com.anyfilm.app.data.MovieDetail
 import com.anyfilm.app.data.Provider
+import com.anyfilm.app.data.download.DownloadStore
 import com.anyfilm.app.data.provider.SharedMovieBoxClient
 import com.anyfilm.app.theme.CanvasDark
 import com.anyfilm.app.theme.EditorialType
@@ -43,6 +45,7 @@ import com.anyfilm.app.ui.components.LoadingBlock
 import com.anyfilm.app.ui.components.MediaThumb
 import com.anyfilm.app.ui.components.PosterCard
 import com.anyfilm.app.ui.components.SectionEyebrow
+import kotlinx.coroutines.launch
 
 @Composable
 fun DetailScreen(
@@ -57,6 +60,10 @@ fun DetailScreen(
     var loading by remember(movie.id) { mutableStateOf(true) }
     var error by remember(movie.id) { mutableStateOf<String?>(null) }
     var reload by remember(movie.id) { mutableStateOf(0) }
+    var downloading by remember(movie.id) { mutableStateOf(false) }
+    var downloadProgress by remember(movie.id) { mutableStateOf(0f) }
+    var downloaded by remember(movie.id) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(movie.id, reload) {
         loading = true
@@ -139,12 +146,31 @@ fun DetailScreen(
 
                     Spacer(Modifier.height(Spacing.lg))
                     Row(horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
-                        if (info.streamUrl != null) {
-                            DarkPill("Play") { onPlay(info.streamUrl) }
+                        val streamUrl = info.streamUrl
+                        if (streamUrl != null) {
+                            DarkPill("Play") { onPlay(streamUrl) }
                         } else {
                             DarkPill("No stream") {}
                         }
-                        DarkPill("Download") {}
+                        DarkPill(
+                            when {
+                                downloading -> "Downloading ${(downloadProgress * 100).toInt()}%"
+                                downloaded -> "Saved ✓"
+                                else -> "Download"
+                            },
+                        ) {
+                            if (streamUrl != null && !downloading) {
+                                scope.launch {
+                                    downloading = true
+                                    downloaded = false
+                                    val entry = DownloadStore.download(info.movie.title, streamUrl) {
+                                        downloadProgress = it
+                                    }
+                                    downloading = false
+                                    downloaded = entry != null
+                                }
+                            }
+                        }
                         DarkPill("Cast") {}
                     }
 

@@ -11,7 +11,12 @@ import platform.Foundation.NSURL
 @Composable
 actual fun VideoPlayer(url: String, modifier: Modifier) {
     val player = remember(url) {
-        AVPlayer(uRL = NSURL(string = url))
+        val nsUrl = when {
+            url.startsWith("file://") -> NSURL.fileURLWithPath(url.removePrefix("file://"))
+            url.startsWith("/") -> NSURL.fileURLWithPath(url)
+            else -> NSURL(string = url)
+        }
+        AVPlayer(uRL = nsUrl)
     }
     UIKitViewController(
         factory = {
