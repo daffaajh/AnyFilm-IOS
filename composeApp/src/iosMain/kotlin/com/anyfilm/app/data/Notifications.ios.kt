@@ -25,9 +25,9 @@ actual object Notifications {
 
     actual fun notify(title: String, body: String) {
         val content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
-        content.sound = UNNotificationSound.defaultSound
+        content.setTitle(title)
+        content.setBody(body)
+        content.setSound(UNNotificationSound.defaultSound)
         counter += 1
         val request = UNNotificationRequest.requestWithIdentifier("anyfilm-$counter", content, null)
         UNUserNotificationCenter.currentNotificationCenter().addNotificationRequest(request, null)
