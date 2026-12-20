@@ -63,3 +63,30 @@ fun parseMovieBoxPage(raw: String): List<Movie> = try {
 } catch (_: Exception) {
     emptyList()
 }
+
+@Serializable
+data class PlayInfoResponse(
+    val code: Int = -1,
+    val data: PlayInfoData? = null,
+)
+
+@Serializable
+data class PlayInfoData(
+    val streams: List<PlayStream> = emptyList(),
+)
+
+@Serializable
+data class PlayStream(
+    val format: String = "",
+    val url: String = "",
+    val resolutions: String = "",
+    val size: String = "",
+    val duration: Int = 0,
+    val codecName: String = "",
+)
+
+fun parsePlayStreams(raw: String): List<PlayStream> = try {
+    json.decodeFromString<PlayInfoResponse>(raw).data?.streams ?: emptyList()
+} catch (_: Exception) {
+    emptyList()
+}

@@ -38,6 +38,8 @@ class MovieBoxClient(private val region: String = "ID") {
         const val LOGIN_ENDPOINT = "/wefeed-mobile-bff/user-api/visitor-login"
         const val SEARCH_ENDPOINT = "/wefeed-mobile-bff/subject-api/search"
         const val TRENDING_ENDPOINT = "/wefeed-mobile-bff/subject-api/trending/v2"
+        const val DETAIL_ENDPOINT = "/wefeed-mobile-bff/subject-api/get"
+        const val PLAY_INFO_ENDPOINT = "/wefeed-mobile-bff/subject-api/play-info"
 
         val HOSTS = listOf(
             "https://apig.inmoviebox.com",
@@ -283,4 +285,32 @@ class MovieBoxClient(private val region: String = "ID") {
     suspend fun trendingMovies(): List<Movie> = parseMovieBoxPage(trending())
 
     suspend fun searchMovies(keyword: String): List<Movie> = parseMovieBoxPage(search(keyword))
+
+    suspend fun detail(subjectId: String): String =
+        getJson(DETAIL_ENDPOINT, mapOf("subjectId" to subjectId))
+
+    suspend fun playInfo(
+        subjectId: String,
+        resourceId: String,
+        se: Int = 1,
+        ep: Int = 1,
+        quality: String = "720p",
+    ): String = getJson(
+        PLAY_INFO_ENDPOINT,
+        mapOf(
+            "subjectId" to subjectId,
+            "se" to se.toString(),
+            "ep" to ep.toString(),
+            "quality" to quality,
+            "resourceId" to resourceId,
+            "tabId" to "2",
+            "categoryType" to "all",
+        ),
+    )
+
+    suspend fun playStreams(
+        subjectId: String,
+        resourceId: String,
+        quality: String = "1080p",
+    ): List<PlayStream> = parsePlayStreams(playInfo(subjectId, resourceId, quality = quality))
 }
