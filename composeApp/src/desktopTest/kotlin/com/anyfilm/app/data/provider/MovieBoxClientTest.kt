@@ -46,4 +46,32 @@ class MovieBoxClientTest {
             assertTrue(streams.isNotEmpty(), "expected at least one stream")
         }
     }
+
+    @Test
+    fun movieSubtitlesAndDubs() = runBlocking {
+        val client = MovieBoxClient(region = "ID")
+        val results = client.searchMovies("matrix")
+        println("MOVIE search 'matrix' -> ${results.map { it.title }.take(5)}")
+        assertTrue(results.isNotEmpty(), "expected search results for matrix")
+
+        var tested = 0
+        for (movie in results.take(8)) {
+            val detail = client.detail(movie.id)
+            val resourceId = Regex("\"resourceId\"\\s*:\\s*\"?(-?\\d+)").find(detail)?.groupValues?.get(1) ?: continue
+            tested++
+            val dubs = Regex("\"dubs\"\\s*:\\s*\\[[^\\]]*]").find(detail)?.value
+            val subtitles = Regex("\"subtitles\"\\s*:\\s*\"[^\"]*\"").find(detail)?.value
+            val extCaptions = Regex("\"extCaptions\"\\s*:\\s*\\[[^\\]]*]").find(detail)?.value
+            println("MOVIE ${movie.title} (id=${movie.id})")
+            println("DUBBING  $dubs")
+            println("SUBTITLE $subtitles")
+            println("EXT-CAPTIONS ${extCaptions?.take(300)}")
+            val streams = client.playStreams(movie.id, resourceId)
+            streams.forEach {
+                println("STREAM ${it.format} ${it.resolutions} codec=${it.codecName} dur=${it.duration} url=${it.url}")
+            }
+            if (tested >= 2) break
+        }
+        assertTrue(tested > 0, "expected at least one item with resources")
+    }
 }
