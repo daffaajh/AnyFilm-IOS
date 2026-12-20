@@ -1,0 +1,132 @@
+name: iOS IPA (unsigned)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    name: Build unsigned IPA
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: iosApp
+        run: xcodegen generate
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build archive (unsigned)
+        run: |
+          chmod +x gradlew
+          xcodebuild archive \
+            -project iosApp/AnyFilm.xcodeproj \
+            -scheme AnyFilm \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath build/AnyFilm.xcarchive \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p build/Payload
+          cp -R build/AnyFilm.xcarchive/Products/Applications/AnyFilm.app build/Payload/
+          cd build
+          zip -ry AnyFilm-unsigned.ipa Payload
+
+      - name: Verify IPA contents
+        run: |
+          APP=build/AnyFilm.xcarchive/Products/Applications/AnyFilm.app
+          test -x "$APP/AnyFilm" || { echo "missing executable"; exit 1; }
+          lipo -info "$APP/AnyFilm"
+          MIN=$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP/Info.plist")
+          echo "MinimumOSVersion=$MIN"
+          [ "$MIN" = "15.0" ] || { echo "unexpected MinimumOSVersion: $MIN"; exit 1; }
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
+          if [ -f "$APP/AppIcon60x60@2x.png" ]; then echo "app icon: OK"; else echo "app icon: MISSING"; exit 1; fi
+          unzip -l build/AnyFilm-unsigned.ipa | head -30
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnyFilm-unsigned-ipa
+          path: build/AnyFilm-unsigned.ipa
+          if-no-files-found: error
+
+  simulator-smoke:
+    name: Simulator smoke test
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: iosApp
+        run: xcodegen generate
+
+      - name: Build for simulator
+        run: |
+          chmod +x gradlew
+          xcodebuild \
+            -project iosApp/AnyFilm.xcodeproj \
+            -scheme AnyFilm \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -derivedDataPath build/Sim \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Launch in simulator
+        run: |
+          DEVICE=$(xcrun simctl list devices available | grep -E 'iPhone 1[56]' | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+          if [ -z "$DEVICE" ]; then
+            DEVICE=$(xcrun simctl list devices available | grep -E 'iPhone' | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+          fi
+          echo "Using simulator $DEVICE"
+          xcrun simctl boot "$DEVICE" || true
+          xcrun simctl bootstatus "$DEVICE" -b
+          APP=$(find build/Sim/Build/Products/Debug-iphonesimulator -maxdepth 1 -name 'AnyFilm.app' | head -1)
+          echo "App bundle: $APP"
+          xcrun simctl install "$DEVICE" "$APP"
+          xcrun simctl launch "$DEVICE" com.anyfilm.app
+          sleep 15
+          if xcrun simctl spawn "$DEVICE" launchctl list | grep -q com.anyfilm.app; then
+            echo "SMOKE TEST PASSED: app is running"
+          else
+            echo "SMOKE TEST FAILED: app is not running (crashed?)"
+            ls -la ~/Library/Logs/DiagnosticReports | tail -20 || true
+            exit 1
+          fi

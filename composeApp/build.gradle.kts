@@ -1,0 +1,45 @@
+plugins {
+    alias(libs.plugins.kotlinMultiplatform)
+    alias(libs.plugins.composeMultiplatform)
+    alias(libs.plugins.composeCompiler)
+}
+
+kotlin {
+    jvmToolchain(17)
+    jvm("desktop")
+
+    // Kotlin/Native iOS targets can only be built on a macOS host.
+    // On Windows the project still configures for the desktop target,
+    // and GitHub Actions (macos runner) builds the iOS framework.
+    val hostIsMac = System.getProperty("os.name").startsWith("Mac")
+    if (hostIsMac) {
+        listOf(iosArm64(), iosSimulatorArm64(), iosX64()).forEach { iosTarget ->
+            iosTarget.binaries.framework {
+                baseName = "ComposeApp"
+                isStatic = true
+            }
+        }
+    }
+
+    sourceSets {
+        val desktopMain by getting
+
+        commonMain.dependencies {
+            implementation(compose.runtime)
+            implementation(compose.foundation)
+            implementation(compose.material3)
+            implementation(compose.materialIconsExtended)
+            implementation(compose.ui)
+            implementation(libs.kotlinx.coroutines.core)
+        }
+        desktopMain.dependencies {
+            implementation(compose.desktop.currentOs)
+        }
+    }
+}
+
+compose.desktop {
+    application {
+        mainClass = "com.anyfilm.app.MainKt"
+    }
+}

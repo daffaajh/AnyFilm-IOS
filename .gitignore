@@ -1,0 +1,8 @@
+.gradle/
+build/
+.kotlin/
+local.properties
+iosApp/AnyFilm.xcodeproj/
+iosApp/*.xcworkspace/
+*.ipa
+*.xcarchive
