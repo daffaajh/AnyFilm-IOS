@@ -18,6 +18,7 @@ actual fun VideoPlayer(url: String, modifier: Modifier) {
             AVPlayerViewController().apply {
                 this.player = player
                 showsPlaybackControls = true
+                allowsPictureInPicturePlayback = true
             }
         },
         modifier = modifier,

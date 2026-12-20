@@ -1,0 +1,200 @@
+package com.anyfilm.app.data.network
+
+import kotlinx.cinterop.ByteVar
+import kotlinx.cinterop.CPointer
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.UIntVar
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.allocArray
+import kotlinx.cinterop.convert
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.reinterpret
+import kotlinx.cinterop.sizeOf
+import kotlinx.cinterop.toKString
+import kotlinx.cinterop.usePinned
+import kotlinx.cinterop.value
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import platform.posix.AF_INET
+import platform.posix.SOCK_STREAM
+import platform.posix.accept
+import platform.posix.bind
+import platform.posix.close
+import platform.posix.connect
+import platform.posix.htons
+import platform.posix.inet_addr
+import platform.posix.listen
+import platform.posix.read
+import platform.posix.sockaddr_in
+import platform.posix.socket
+import platform.posix.write
+
+/**
+ * iOS implementation of the local CONNECT proxy that resolves upstream hosts
+ * through DNS-over-HTTPS. Mirrors the JVM reference implementation
+ * (desktopMain/LocalDohProxy.kt), which is covered by tests.
+ */
+@OptIn(ExperimentalForeignApi::class)
+class LocalDohProxy(private val provider: DohProvider = DohProvider.Cloudflare) {
+    private var serverFd: Int = -1
+    private var scope: CoroutineScope? = null
+    private var serverPort: Int = -1
+    private val logMutex = Mutex()
+    private val logLines = mutableListOf<String>()
+
+    val port: Int get() = serverPort
+
+    suspend fun log(): String = logMutex.withLock { logLines.joinToString("\n") }
+
+    fun start() {
+        if (serverFd >= 0) return
+        val fd = socket(AF_INET, SOCK_STREAM, 0)
+        if (fd < 0) return
+
+        memScoped {
+            val addr = alloc<sockaddr_in>()
+            addr.sin_family = AF_INET.convert()
+            addr.sin_port = htons(0u.toUShort())
+            addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+
+            if (bind(fd, addr.ptr.reinterpret(), sizeOf<sockaddr_in>().convert()) < 0) {
+                close(fd)
+                return
+            }
+            listen(fd, 50)
+
+            val len = alloc<UIntVar>()
+            len.value = sizeOf<sockaddr_in>().convert()
+            if (platform.posix.getsockname(fd, addr.ptr.reinterpret(), len.ptr) == 0) {
+                serverPort = platform.posix.ntohs(addr.sin_port).toInt()
+            }
+        }
+
+        serverFd = fd
+        val newScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        scope = newScope
+        newScope.launch {
+            while (isActive) {
+                val client = accept(serverFd, null, null)
+                if (client < 0) break
+                launch { handle(client) }
+            }
+        }
+    }
+
+    fun stop() {
+        val fd = serverFd
+        serverFd = -1
+        if (fd >= 0) runCatching { close(fd) }
+        scope?.cancel()
+        scope = null
+    }
+
+    private fun readHead(fd: Int): String {
+        val sb = StringBuilder()
+        var last4 = 0
+        memScoped {
+            val b = alloc<ByteVar>()
+            while (true) {
+                val n = read(fd, b.ptr, 1.convert())
+                if (n <= 0) break
+                val v = b.value.toInt() and 0xFF
+                sb.append(v.toChar())
+                last4 = (last4 shl 8) or v
+                if (last4 == 0x0D0A0D0A) break
+                if (sb.length > 8192) break
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun writeAll(fd: Int, data: ByteArray) {
+        if (data.isEmpty()) return
+        var off = 0
+        data.usePinned { pinned ->
+            while (off < data.size) {
+                val w = write(fd, pinned.addressOf(off), (data.size - off).convert())
+                if (w <= 0) return
+                off += w.toInt()
+            }
+        }
+    }
+
+    private fun connectTo(ip: String, port: Int): Int = memScoped {
+        val fd = socket(AF_INET, SOCK_STREAM, 0)
+        if (fd < 0) return -1
+        val addr = alloc<sockaddr_in>()
+        addr.sin_family = AF_INET.convert()
+        addr.sin_port = htons(port.toUShort())
+        addr.sin_addr.s_addr = inet_addr(ip)
+        if (connect(fd, addr.ptr.reinterpret(), sizeOf<sockaddr_in>().convert()) < 0) {
+            close(fd)
+            return -1
+        }
+        fd
+    }
+
+    private suspend fun pipe(from: Int, to: Int) = withContext(Dispatchers.IO) {
+        memScoped {
+            val buf = allocArray<ByteVar>(8192)
+            while (true) {
+                val n = read(from, buf, 8192.convert())
+                if (n <= 0) break
+                var off = 0
+                while (off < n.toInt()) {
+                    val w = write(to, buf + off, (n.toInt() - off).convert())
+                    if (w <= 0) return@withContext
+                    off += w.toInt()
+                }
+            }
+        }
+    }
+
+    private suspend fun handle(clientFd: Int) {
+        var upstream = -1
+        try {
+            val head = readHead(clientFd)
+            val first = head.lineSequence().firstOrNull()?.trim() ?: return
+            val parts = first.split(" ")
+            if (parts.size < 2 || !parts[0].equals("CONNECT", ignoreCase = true)) {
+                writeAll(clientFd, "HTTP/1.1 405 Method Not Allowed\r\n\r\n".encodeToByteArray())
+                return
+            }
+
+            val authority = parts[1]
+            val host = authority.substringBefore(':')
+            val port = authority.substringAfter(':', "443").toIntOrNull() ?: 443
+
+            val ip = DohResolver.resolve(host, provider) ?: host
+            logMutex.withLock { logLines.add("CONNECT $host:$port -> $ip") }
+
+            upstream = connectTo(ip, port)
+            if (upstream < 0) {
+                writeAll(clientFd, "HTTP/1.1 502 Bad Gateway\r\n\r\n".encodeToByteArray())
+                return
+            }
+
+            writeAll(clientFd, "HTTP/1.1 200 Connection Established\r\n\r\n".encodeToByteArray())
+
+            val up = scope?.launch { pipe(clientFd, upstream) }
+            val down = scope?.launch { pipe(upstream, clientFd) }
+            listOfNotNull(up, down).joinAll()
+        } catch (_: Exception) {
+            // tunnel closed
+        } finally {
+            if (upstream >= 0) runCatching { close(upstream) }
+            runCatching { close(clientFd) }
+        }
+    }
+}
