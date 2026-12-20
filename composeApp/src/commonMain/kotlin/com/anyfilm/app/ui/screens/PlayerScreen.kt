@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -26,6 +27,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,8 +58,10 @@ import com.anyfilm.app.theme.TextSecondary
 import com.anyfilm.app.toggle
 import com.anyfilm.app.ui.components.ChoicePill
 import com.anyfilm.app.ui.components.DarkPill
+import com.anyfilm.app.ui.components.ErrorBlock
 import com.anyfilm.app.ui.components.SectionEyebrow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun PlayerScreen(
@@ -75,12 +79,17 @@ fun PlayerScreen(
     var activeResourceId by remember(request) { mutableStateOf(request.resourceId) }
     var dubs by remember(request) { mutableStateOf(request.dubs) }
     var status by remember(request) { mutableStateOf<String?>(null) }
+    var loadError by remember(request) { mutableStateOf<String?>(null) }
+    var pendingSeekMs by remember(request) { mutableStateOf(0L) }
+    var reload by remember(request) { mutableStateOf(0) }
+    val scope = rememberCoroutineScope()
 
     // Resolve streams and subtitle tracks for the active subject/resource.
-    LaunchedEffect(activeSubjectId, activeResourceId, request.se, request.ep) {
+    LaunchedEffect(activeSubjectId, activeResourceId, request.se, request.ep, reload) {
         val subjectId = activeSubjectId ?: return@LaunchedEffect
         if (request.provider != Provider.MovieBox) return@LaunchedEffect
         status = "Memuat stream…"
+        loadError = null
         runCatching {
             val client = SharedMovieBoxClient
             var rid = activeResourceId
@@ -92,15 +101,17 @@ fun PlayerScreen(
                 dubs = mergeDubOptions(dubs, ex.dubs)
             }
             if (rid == null) {
-                status = "Resource tidak ditemukan"
+                loadError = "Resource tidak ditemukan untuk judul ini."
                 return@runCatching
             }
             val raw = client.playInfo(subjectId, rid, se = request.se, ep = request.ep)
             val info = parsePlayInfo(raw)
             val list = info?.let { it.streams.ifEmpty { it.streamList } } ?: emptyList()
             streams = list
-            list.firstOrNull()?.let { first ->
-                if (first.url.isNotBlank()) streamUrl = first.url
+            // Keep the URL already playing when it is one of the resolved streams.
+            val chosen = list.firstOrNull { it.url == streamUrl } ?: list.firstOrNull()
+            if (chosen != null && chosen.url.isNotBlank() && chosen.url != streamUrl) {
+                streamUrl = chosen.url
             }
             val tracks = client.subtitleTracks(
                 subjectId = subjectId,
@@ -110,7 +121,10 @@ fun PlayerScreen(
             )
             subtitles = dedupeSubtitles(tracks + (ex?.subtitles ?: emptyList()))
             status = null
-        }.onFailure { status = it.message ?: "Gagal memuat stream" }
+        }.onFailure {
+            loadError = it.message ?: "Gagal memuat stream"
+            status = null
+        }
     }
 
     // Load the selected subtitle file and turn it into timed cues.
@@ -126,6 +140,16 @@ fun PlayerScreen(
         val label = controller.state.gestureLabel ?: return@LaunchedEffect
         delay(800)
         if (controller.state.gestureLabel == label) controller.state.gestureLabel = null
+    }
+
+    // Switching quality recreates the native player: resume where we left off.
+    LaunchedEffect(streamUrl) {
+        val resumeAt = pendingSeekMs
+        if (resumeAt > 0) {
+            pendingSeekMs = 0
+            delay(500) // let the new AVPlayer item become ready before seeking
+            controller.seekTo(resumeAt)
+        }
     }
 
     Column(
@@ -191,6 +215,11 @@ fun PlayerScreen(
             )
             Spacer(Modifier.height(Spacing.md))
 
+            loadError?.let { message ->
+                ErrorBlock(message) { reload++ }
+                Spacer(Modifier.height(Spacing.md))
+            }
+
             Row(
                 horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
                 verticalAlignment = Alignment.CenterVertically,
@@ -198,7 +227,7 @@ fun PlayerScreen(
                 DarkPill("−10s") { controller.seekBy(-10_000) }
                 DarkPill(if (controller.state.isPlaying) "Pause" else "Play") { controller.toggle() }
                 DarkPill("+10s") { controller.seekBy(10_000) }
-                Spacer(Modifier.height(Spacing.xxs))
+                Spacer(Modifier.width(Spacing.xxs))
                 Text(
                     text = "${formatTime(controller.state.positionMs)} / ${formatTime(controller.state.durationMs)}",
                     style = EditorialType.caption,
@@ -222,7 +251,21 @@ fun PlayerScreen(
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                     items(streams, key = { it.url }) { stream ->
                         ChoicePill(stream.label, selected = stream.url == streamUrl) {
-                            streamUrl = stream.url
+                            if (stream.url != streamUrl) {
+                                pendingSeekMs = controller.state.positionMs
+                                streamUrl = stream.url
+                                val subjectId = activeSubjectId
+                                scope.launch {
+                                    if (subjectId != null) {
+                                        val extra = runCatching {
+                                            SharedMovieBoxClient.subtitleTracks(
+                                                subjectId, activeResourceId, streamId = stream.streamKey,
+                                            )
+                                        }.getOrDefault(emptyList())
+                                        subtitles = dedupeSubtitles(subtitles + extra)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -245,6 +288,13 @@ fun PlayerScreen(
                         }
                     }
                 }
+            } else if (request.provider == Provider.MovieBox && streams.isNotEmpty()) {
+                Spacer(Modifier.height(Spacing.md))
+                Text(
+                    text = "Subtitle tidak tersedia untuk judul ini.",
+                    style = EditorialType.caption,
+                    color = TextSecondary,
+                )
             }
 
             if (dubs.size > 1) {
