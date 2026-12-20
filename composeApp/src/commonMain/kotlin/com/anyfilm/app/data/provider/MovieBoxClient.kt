@@ -1,0 +1,279 @@
+package com.anyfilm.app.data.provider
+
+import com.anyfilm.app.util.hmacMd5
+import com.anyfilm.app.util.md5Hex
+import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.content.ByteArrayContent
+import io.ktor.http.encodeURLParameter
+import io.ktor.http.contentType
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
+import kotlin.random.Random
+import kotlin.time.Clock
+import kotlin.time.ExperimentalTime
+
+/**
+ * MovieBox provider, ported from the Android client without the local proxy.
+ * Talks to the official BFF hosts directly with the same request signing.
+ */
+@OptIn(ExperimentalEncodingApi::class, ExperimentalTime::class)
+class MovieBoxClient(private val region: String = "ID") {
+
+    private companion object {
+        const val VERSION_NAME = "4.0.03.0930.03"
+        const val VERSION_CODE = 50020132
+        const val APP_ID = "4U01pxRu278GqCZKY9"
+        const val STOCK_CERT_SHA256 = "03d4b741632d136bc23e2de4c6adcdb7712f1980b619c183221801730bbd0410"
+        const val BUILD_TAG_SALT = "oneroom"
+        const val SIGN_KEY = "76iRl07s0xSN9jqmEWAt79EBJZulIQIsV64FZr2O"
+        const val LOGIN_ENDPOINT = "/wefeed-mobile-bff/user-api/visitor-login"
+        const val SEARCH_ENDPOINT = "/wefeed-mobile-bff/subject-api/search"
+        const val TRENDING_ENDPOINT = "/wefeed-mobile-bff/subject-api/trending/v2"
+
+        val HOSTS = listOf(
+            "https://apig.inmoviebox.com",
+            "https://api6.aoneroom.com",
+            "https://api5.aoneroom.com",
+            "https://api4.aoneroom.com",
+            "https://api4sg.aoneroom.com",
+            "https://api3.aoneroom.com",
+            "https://api6sg.aoneroom.com",
+            "https://api.inmoviebox.com",
+        )
+        val RETRY_CODES = setOf(403, 404, 406, 407, 429, 500, 502, 503, 504)
+    }
+
+    private val http = HttpClient {
+        install(HttpTimeout) {
+            requestTimeoutMillis = 20_000
+            connectTimeoutMillis = 15_000
+        }
+    }
+
+    private var token: String? = null
+    private var hostIndex = 0
+
+    /** Last request diagnostic (canonical string + what was actually sent). */
+    var lastDebug: String = ""
+        private set
+    private val deviceId: String = randomHex(32)
+    private val gaid: String = randomHex(32)
+
+    private fun randomHex(length: Int): String {
+        val chars = "0123456789abcdef"
+        return buildString { repeat(length) { append(chars[Random.nextInt(chars.length)]) } }
+    }
+
+    private fun now(): Long = Clock.System.now().toEpochMilliseconds()
+
+    private fun language(): String = when (region) {
+        "ID" -> "id"
+        "BR" -> "pt"
+        "RU" -> "ru"
+        "FR" -> "fr"
+        "IT" -> "it"
+        "MX" -> "es"
+        "DE" -> "de"
+        "NL" -> "nl"
+        "MY" -> "ms"
+        "DZ" -> "ar"
+        "PK" -> "ur"
+        "BD" -> "bn"
+        else -> "en"
+    }
+
+    private fun timezone(): String = when (region) {
+        "ID" -> "Asia/Jakarta"
+        "AU", "US" -> "Australia/Sydney"
+        "DE" -> "Europe/Berlin"
+        "NL" -> "Europe/Amsterdam"
+        "FR" -> "Europe/Paris"
+        "IT" -> "Europe/Rome"
+        "MX" -> "America/Mexico_City"
+        "BR" -> "America/Sao_Paulo"
+        "RU" -> "Europe/Moscow"
+        else -> "Asia/Kolkata"
+    }
+
+    private fun acceptLanguage(): String = when (region) {
+        "ID" -> "id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7"
+        "IN" -> "en-IN,hi-IN;q=0.9,en;q=0.8"
+        else -> "en-US,en;q=0.9"
+    }
+
+    private fun clientInfoJson(clientBuild: String): String = buildString {
+        append("{")
+        append("\"package_name\":\"com.community.oneroom\",")
+        append("\"version_name\":\"$VERSION_NAME\",")
+        append("\"version_code\":$VERSION_CODE,")
+        append("\"os\":\"android\",")
+        append("\"os_version\":\"14\",")
+        append("\"install_ch\":\"ps\",")
+        append("\"device_id\":\"$deviceId\",")
+        append("\"install_store\":\"ps\",")
+        append("\"gaid\":\"$gaid\",")
+        append("\"brand\":\"samsung\",")
+        append("\"model\":\"SM-S911B\",")
+        append("\"system_language\":\"${language()}\",")
+        append("\"net\":\"NETWORK_WIFI\",")
+        append("\"region\":\"$region\",")
+        append("\"timezone\":\"${timezone()}\",")
+        append("\"sp_code\":\"404\",")
+        append("\"X-Play-Mode\":\"2\",")
+        append("\"X-Client-Build\":\"$clientBuild\"")
+        append("}")
+    }
+
+    private fun generateXClientBuild(timestampMs: Long): String {
+        val randPart = Random.nextInt(1000)
+        val sec = timestampMs / 1000L
+        val ms = (timestampMs % 1000L).toString().padStart(3, '0')
+        val stamp = "$sec${ms}000$randPart"
+        val tagHash = md5Hex("$STOCK_CERT_SHA256$BUILD_TAG_SALT$stamp")
+        return "$stamp.$tagHash"
+    }
+
+    private suspend fun rawRequest(
+        method: String,
+        endpoint: String,
+        query: Map<String, String>,
+        body: String,
+        withToken: Boolean,
+    ): Pair<Int, String> {
+        val now = now()
+        val timestamp = now.toString()
+        val clientToken = "$timestamp,${md5Hex(timestamp.reversed())}"
+        val clientBuild = generateXClientBuild(now)
+        val bodyBytes = body.encodeToByteArray()
+        val bodyLength = if (bodyBytes.isEmpty()) "" else bodyBytes.size.toString()
+        val bodyHash = if (bodyBytes.isEmpty()) "" else md5Hex(bodyBytes.take(102400).toByteArray())
+        val accept = "application/json"
+        val contentTypeValue = "application/json;charset=UTF-8"
+        val userAgent = "com.community.oneroom/$VERSION_CODE (Linux; U; Android 14; en_US; SM-S911B; Build/TP1A.220624.014; Cronet/135.0.7012.3)"
+
+        var lastCode = 0
+        var lastBody = ""
+
+        for (offset in HOSTS.indices) {
+            val idx = (hostIndex + offset) % HOSTS.size
+            val baseUrl = HOSTS[idx]
+            val hostNetloc = baseUrl.removePrefix("https://")
+
+            val allQuery = LinkedHashMap<String, String>()
+            allQuery["host"] = hostNetloc
+            allQuery.putAll(query)
+
+            val url = buildString {
+                append(baseUrl).append(endpoint)
+                if (allQuery.isNotEmpty()) {
+                    append("?")
+                    append(allQuery.entries.joinToString("&") { "${it.key}=${it.value.encodeURLParameter()}" })
+                }
+            }
+
+            val canonicalQuery = allQuery.entries
+                .sortedBy { it.key }
+                .joinToString("&") { "${it.key}=${it.value}" }
+            val canonicalString =
+                "$method\n$accept\n$contentTypeValue\n$bodyLength\n$timestamp\n$bodyHash\n$endpoint?$canonicalQuery"
+
+            val keyBytes = Base64.decode(SIGN_KEY)
+            val signature = Base64.encode(hmacMd5(keyBytes, canonicalString.encodeToByteArray()))
+
+            val headers = linkedMapOf(
+                "User-Agent" to userAgent,
+                "Accept" to accept,
+                "Accept-Language" to acceptLanguage(),
+                "Content-Type" to contentTypeValue,
+                "X-M-Version" to VERSION_NAME,
+                "X-Sign-Version" to "2.0",
+                "appid" to APP_ID,
+                "region" to region,
+                "lang" to language(),
+                "os" to "android",
+                "X-Timestamp" to timestamp,
+                "Referer" to "$baseUrl/",
+                "X-Client-Token" to clientToken,
+                "X-Client-Build" to clientBuild,
+                "x-tr-signature" to "$timestamp|2|$signature",
+                "X-Play-Mode" to "2",
+                "X-Family-Mode" to "0",
+                "X-Idle-Data" to "1",
+                "X-Client-Info" to clientInfoJson(clientBuild),
+            )
+            if (withToken && !token.isNullOrEmpty()) {
+                headers["Authorization"] = "Bearer $token"
+                headers["X-Client-Status"] = "0"
+            } else {
+                headers["X-Client-Status"] = "1"
+            }
+
+            val response: HttpResponse = try {
+                if (method == "POST") {
+                    http.post(url) {
+                        headers.forEach { (k, v) -> if (k != "Content-Type") header(k, v) }
+                        setBody(ByteArrayContent(body.encodeToByteArray(), ContentType.parse(contentTypeValue)))
+                    }
+                } else {
+                    http.get(url) {
+                        headers.forEach { (k, v) -> header(k, v) }
+                    }
+                }
+            } catch (e: Exception) {
+                lastCode = 0
+                lastBody = e.message ?: "network error"
+                continue
+            }
+
+            lastCode = response.status.value
+            lastBody = response.bodyAsText()
+            lastDebug = buildString {
+                val sent = response.call.request
+                appendLine("canonical=<$canonicalString>")
+                appendLine("sentUrl=<$url>")
+                appendLine("sentContentType=<${sent.headers["Content-Type"]}>")
+                appendLine("sentTimestamp=<${sent.headers["X-Timestamp"]}>")
+                appendLine("sentSignature=<${sent.headers["x-tr-signature"]}>")
+            }
+            if (lastCode !in RETRY_CODES) {
+                hostIndex = idx
+                break
+            }
+        }
+        return lastCode to lastBody
+    }
+
+    private suspend fun ensureToken(): String? {
+        token?.let { return it }
+        val payload = "{\"device_id\":\"$deviceId\",\"deviceId\":\"$deviceId\"}"
+        val (_, body) = rawRequest("POST", LOGIN_ENDPOINT, emptyMap(), payload, withToken = false)
+        token = Regex("\"token\"\\s*:\\s*\"([^\"]+)\"").find(body)?.groupValues?.get(1)
+        return token
+    }
+
+    suspend fun getJson(endpoint: String, query: Map<String, String> = emptyMap()): String {
+        ensureToken()
+        val (code, body) = rawRequest("GET", endpoint, query, "", withToken = true)
+        return if (code in 200..299) body else "{\"error\":\"$code\",\"body\":${body.replace("\"", "'")}}"
+    }
+
+    private suspend fun postJson(endpoint: String, payload: String): String {
+        ensureToken()
+        val (code, body) = rawRequest("POST", endpoint, emptyMap(), payload, withToken = true)
+        return if (code in 200..299) body else "{\"error\":\"$code\",\"body\":${body.replace("\"", "'")}}"
+    }
+
+    suspend fun trending(): String =
+        postJson(TRENDING_ENDPOINT, "{}")
+
+    suspend fun search(keyword: String, page: Int = 1): String =
+        postJson(SEARCH_ENDPOINT, "{\"keyword\":\"$keyword\",\"page\":$page,\"perPage\":20}")
+}
