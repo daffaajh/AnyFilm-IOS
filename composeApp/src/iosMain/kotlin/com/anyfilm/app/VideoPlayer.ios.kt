@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalForeignApi::class, BetaInteropApi::class)
+
 package com.anyfilm.app
 
 import androidx.compose.runtime.Composable
@@ -11,7 +13,6 @@ import kotlinx.cinterop.ObjCAction
 import kotlinx.cinterop.useContents
 import kotlinx.coroutines.delay
 import platform.AVFoundation.AVPlayer
-import platform.AVFoundation.AVPlayerViewController
 import platform.AVFoundation.currentItem
 import platform.AVFoundation.currentTime
 import platform.AVFoundation.duration
@@ -19,12 +20,13 @@ import platform.AVFoundation.pause
 import platform.AVFoundation.play
 import platform.AVFoundation.rate
 import platform.AVFoundation.seekToTime
+import platform.AVKit.AVPlayerViewController
 import platform.CoreMedia.CMTimeGetSeconds
 import platform.CoreMedia.CMTimeMakeWithSeconds
-import platform.Foundation.NSObject
 import platform.Foundation.NSSelectorFromString
 import platform.Foundation.NSURL
 import platform.UIKit.UITapGestureRecognizer
+import platform.darwin.NSObject
 
 private fun mediaUrl(url: String): NSURL = when {
     url.startsWith("file://") -> NSURL.fileURLWithPath(url.removePrefix("file://"))
@@ -32,23 +34,23 @@ private fun mediaUrl(url: String): NSURL = when {
     else -> NSURL(string = url)
 }
 
-actual class PlayerController internal constructor(internal val player: AVPlayer) {
-    actual val state: PlayerUiState = PlayerUiState()
+private class IosPlayerController(internal val player: AVPlayer) : PlayerController {
+    override val state: PlayerUiState = PlayerUiState()
 
-    actual fun play() {
+    override fun play() {
         player.play()
     }
 
-    actual fun pause() {
+    override fun pause() {
         player.pause()
     }
 
-    actual fun seekTo(positionMs: Long) {
-        player.seekToTime(CMTimeMakeWithSeconds(positionMs / 1000.0, preferredTimescale = 600))
+    override fun seekTo(positionMs: Long) {
+        player.seekToTime(CMTimeMakeWithSeconds(positionMs / 1000.0, 600))
     }
 }
 
-private fun syncState(controller: PlayerController) {
+private fun syncState(controller: IosPlayerController) {
     val player = controller.player
     val seconds = CMTimeGetSeconds(player.currentTime())
     if (!seconds.isNaN() && seconds >= 0) {
@@ -66,7 +68,7 @@ private fun syncState(controller: PlayerController) {
 
 @Composable
 actual fun rememberPlayerController(url: String): PlayerController {
-    val controller = remember(url) { PlayerController(AVPlayer(uRL = mediaUrl(url))) }
+    val controller = remember(url) { IosPlayerController(AVPlayer(uRL = mediaUrl(url))) }
     LaunchedEffect(controller) {
         while (true) {
             syncState(controller)
@@ -77,7 +79,6 @@ actual fun rememberPlayerController(url: String): PlayerController {
 }
 
 /** UIKit target for the double-tap seek gesture (+/-10s, center toggles play). */
-@OptIn(ExperimentalForeignApi::class, BetaInteropApi::class)
 private class DoubleTapTarget(private val controller: PlayerController) : NSObject() {
     @ObjCAction
     fun onDoubleTap(recognizer: UITapGestureRecognizer) {
@@ -104,7 +105,8 @@ private class DoubleTapTarget(private val controller: PlayerController) : NSObje
 
 @Composable
 actual fun VideoPlayer(url: String, modifier: Modifier, controller: PlayerController?) {
-    val player = controller?.player ?: remember(url) { AVPlayer(uRL = mediaUrl(url)) }
+    val player = (controller as? IosPlayerController)?.player
+        ?: remember(url) { AVPlayer(uRL = mediaUrl(url)) }
     val gestureTarget = remember(controller) { controller?.let { DoubleTapTarget(it) } }
     UIKitViewController(
         factory = {

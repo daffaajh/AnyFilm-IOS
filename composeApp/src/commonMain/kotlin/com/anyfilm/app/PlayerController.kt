@@ -19,7 +19,7 @@ class PlayerUiState {
  * Handle over the native player so common code can drive playback
  * (seek bar, skip buttons, double-tap gestures) without knowing the platform API.
  */
-expect class PlayerController {
+interface PlayerController {
     val state: PlayerUiState
     fun play()
     fun pause()
