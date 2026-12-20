@@ -25,7 +25,6 @@ actual fun VideoPlayer(url: String, modifier: Modifier) {
             controller.player = player
         },
         onRelease = { controller ->
-            controller.player?.rate = 0f
             controller.player = null
         },
     )
