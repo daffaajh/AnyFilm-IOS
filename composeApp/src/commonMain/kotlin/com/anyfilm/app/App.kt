@@ -1,52 +1,85 @@
 package com.anyfilm.app
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import com.anyfilm.app.data.Movie
 import com.anyfilm.app.theme.AnyFilmTheme
+import com.anyfilm.app.theme.CanvasDark
+import com.anyfilm.app.ui.components.BottomBar
 import com.anyfilm.app.ui.screens.DetailScreen
+import com.anyfilm.app.ui.screens.DownloadsScreen
 import com.anyfilm.app.ui.screens.HomeScreen
 import com.anyfilm.app.ui.screens.PlayerScreen
+import com.anyfilm.app.ui.screens.ProfileScreen
 import com.anyfilm.app.ui.screens.SearchScreen
 
 sealed interface Route {
     data object Home : Route
     data object Search : Route
+    data object Downloads : Route
+    data object Profile : Route
     data class Detail(val movie: Movie) : Route
     data class Player(val movie: Movie, val streamUrl: String) : Route
 }
 
+private val Tabs = listOf(Route.Home, Route.Search, Route.Downloads, Route.Profile)
+
 @Composable
 fun App() {
     AnyFilmTheme {
-        var route by remember { mutableStateOf<Route>(Route.Home) }
+        val backStack = remember { mutableStateListOf<Route>(Route.Home) }
+        val current = backStack.last()
 
-        when (val current = route) {
-            Route.Home -> HomeScreen(
-                onSearch = { route = Route.Search },
-                onOpen = { route = Route.Detail(it) },
-            )
+        val tabIndex = Tabs.indexOfFirst { it::class == current::class }
+        val push: (Route) -> Unit = { backStack.add(it) }
+        val pop: () -> Unit = {
+            if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
+        }
 
-            Route.Search -> SearchScreen(
-                onBack = { route = Route.Home },
-                onOpen = { route = Route.Detail(it) },
-            )
+        Column(Modifier.fillMaxSize().background(CanvasDark)) {
+            Box(Modifier.weight(1f)) {
+                when (current) {
+                    Route.Home -> HomeScreen(
+                        onSearch = { push(Route.Search) },
+                        onOpen = { push(Route.Detail(it)) },
+                    )
 
-            is Route.Detail -> DetailScreen(
-                movie = current.movie,
-                onBack = { route = Route.Home },
-                onPlay = { streamUrl -> route = Route.Player(current.movie, streamUrl) },
-                onOpen = { route = Route.Detail(it) },
-            )
+                    Route.Search -> SearchScreen(
+                        onBack = pop,
+                        onOpen = { push(Route.Detail(it)) },
+                    )
 
-            is Route.Player -> PlayerScreen(
-                title = current.movie.title,
-                streamUrl = current.streamUrl,
-                onBack = { route = Route.Detail(current.movie) },
-            )
+                    Route.Downloads -> DownloadsScreen()
+
+                    Route.Profile -> ProfileScreen()
+
+                    is Route.Detail -> DetailScreen(
+                        movie = current.movie,
+                        onBack = pop,
+                        onPlay = { push(Route.Player(current.movie, it)) },
+                        onOpen = { push(Route.Detail(it)) },
+                    )
+
+                    is Route.Player -> PlayerScreen(
+                        title = current.movie.title,
+                        streamUrl = current.streamUrl,
+                        onBack = pop,
+                    )
+                }
+            }
+            if (tabIndex >= 0) {
+                BottomBar(activeIndex = tabIndex, onSelect = { index ->
+                    backStack.clear()
+                    backStack.add(Tabs[index])
+                })
+            }
         }
     }
 }
