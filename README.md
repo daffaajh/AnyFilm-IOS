@@ -3,8 +3,9 @@
 Port of the AnyFilm Android client to iOS with **Compose Multiplatform**, styled with the
 **Al Jazeera design system** (dark polarity) from getdesign.md.
 
-Status: **M0 scaffold** — shared UI theme + Home screen, iOS entry point, XcodeGen project,
-and a macOS CI workflow that produces an unsigned `.ipa`.
+Status: **M0 complete** — CI green: unsigned `.ipa` built and the app passes the iOS
+Simulator launch smoke test. Shared UI theme + Home screen, iOS entry point, XcodeGen
+project, and a macOS CI workflow that produces the `.ipa` artifact.
 
 ## Structure
 
