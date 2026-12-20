@@ -82,6 +82,7 @@ fun DetailScreen(
         detail = null
         streams = emptyList()
         mirrorUrl = null
+        playError = null
         if (movie.provider == Provider.MovieBox) {
             runCatching {
                 val client = SharedMovieBoxClient
@@ -113,9 +114,8 @@ fun DetailScreen(
     }
 
     val dubChoices: List<DubOption> = buildList {
-        add(DubOption(movie.id, "Original"))
         extras?.dubs?.forEach { dub ->
-            if (dub.subjectId.isNotBlank() && dub.subjectId != movie.id) {
+            if (dub.subjectId.isNotBlank()) {
                 add(
                     DubOption(
                         subjectId = dub.subjectId,
@@ -125,7 +125,10 @@ fun DetailScreen(
                 )
             }
         }
-    }.distinctBy { it.subjectId }
+        if (none { it.subjectId == movie.id }) {
+            add(DubOption(movie.id, "Original", original = true))
+        }
+    }.distinctBy { it.subjectId }.sortedByDescending { it.original }
 
     val detailUrl = detail?.streamUrl
 
@@ -230,7 +233,7 @@ fun DetailScreen(
                     }
 
                     val resources = extras?.resources ?: emptyList()
-                    if (resources.isNotEmpty()) {
+                    if (resources.size > 1) {
                         Spacer(Modifier.height(Spacing.lg))
                         SectionEyebrow("Server")
                         Spacer(Modifier.height(Spacing.md))
