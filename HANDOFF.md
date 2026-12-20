@@ -8,7 +8,7 @@
 - Project iOS: `D:\coding\anyfilm\ios` (folder ini adalah root repo GitHub `daffaajh/AnyFilm-IOS`)
 - Source Android asli (referensi porting): `D:\coding\anyfilm\app`
 - Remote: `https://github.com/daffaajh/AnyFilm-IOS.git`
-- Commit terakhir saat handoff: `6d82d25` (serial support)
+- Commit terakhir saat handoff: lihat `git log -1` (sesi ini: subtitle/dub picker, background download, gesture/quality, notifikasi, polish)
 - Git identity lokal dipakai via flag: `-c user.name="daffaajh" -c user.email="daffaajh@users.noreply.github.com"`
 
 ## Stack
@@ -41,6 +41,7 @@ Target iOS **hanya** dideklarasikan saat host macOS, jadi compile iOS terjadi di
 - Job 1 `Build unsigned IPA`: xcodegen → xcodebuild archive (unsigned) → verifikasi IPA (MinimumOSVersion=15.0, icon, executable) → artifact `AnyFilm-unsigned-ipa`
 - Job 2 `Simulator smoke test`: build simulator → install → launch → gagal kalau app crash ≤20 detik
 - Install ke iPhone: download artifact → buka di **eSign** → sign dengan Apple ID → install (expired 7 hari dengan akun gratis)
+- Status CI bisa dicek tanpa `gh` lewat GitHub REST API (`/repos/daffaajh/AnyFilm-IOS/actions/runs`); log bisa diunduh via API memakai credential git yang tersimpan.
 
 ## Status fitur
 
@@ -48,19 +49,23 @@ Target iOS **hanya** dideklarasikan saat host macOS, jadi compile iOS terjadi di
 - Scaffold KMP (Compose Multiplatform), target iOS + desktop preview
 - Design system **Al Jazeera (dark polarity)** di `theme/` (token exact dari `DESIGN.md`)
 - Navigasi: back stack + bottom bar (Home / Search / Downloads / Profile), Detail, Player
-- Player: AVPlayer (UIKit interop), PiP, landscape
+- Player: AVPlayer (UIKit interop), PiP, landscape, HUD gesture (double-tap kiri/kanan = ±10s, tengah = play/pause), seek bar, play/pause/skip
 - Provider **Internet Archive**: home/search/detail + stream MP4
 - Provider **MovieBox**: signed request, visitor token, trending, search, detail, play-info, mirror fallback
-- Serial: chip episode dari `seNum`, `playStreams(se, ep)`
+- Serial: chip episode dari `seNum`/`totalEpisode`, `playStreams(se, ep)`
 - DoH resolver + CONNECT proxy (referensi JVM teruji; actual iOS POSIX) dan wiring ke Darwin `connectionProxyDictionary`
 - Download & offline: streaming download dengan progress, library offline (Downloads tab), play file lokal
+- **Subtitle & dubbing picker**: chip Audio (dub) dan Server (resourceDetector) di Detail; picker subtitle + ganti dub + overlay subtitle di Player; caption dari play-info, `get-ext-captions`, `get-stream-captions`
+- **Download background**: assertion `beginBackgroundTask` selama transfer + staging file `.part` (lihat batasan di bawah)
+- **Quality switch**: chip kualitas dari stream list, posisi playback dipertahankan saat ganti kualitas
+- **Notifikasi iOS (best effort)**: permission + notifikasi lokal saat download selesai; tombol test di Profile
+- Polish: icon final (AF block), error state + retry di Home/Search/Detail/Player, dokumen ini
 
 ### Berikutnya (urutan)
-1. **Subtitle & dubbing picker** (dubs punya `subjectId` sendiri; subtitle butuh endpoint caption)
-- Download background (lanjut saat app di-minimize)
-- Gesture player / quality switch
-- Notifikasi iOS (best effort)
-- Polish: icon final, error state, dokumen
+- Background download penuh dengan `NSURLSession` background configuration (transfer tetap jalan saat app di-suspend/ditutup)
+- Resume download (HTTP Range) dan queue multi-download
+- Chromecast / AirPlay (AirPlay sudah gratis dari AVKit)
+- Theme toggle (light polarity) kalau dibutuhkan
 
 ## Pengetahuan penting (jangan hilang)
 
@@ -73,17 +78,28 @@ Target iOS **hanya** dideklarasikan saat host macOS, jadi compile iOS terjadi di
 - `resourceDetectors[].resourceId` bisa negatif — regex harus `(-?\d+)`
 - Item trending dibungkus `{"subject": {...}}`; item search flat → parser menangani keduanya
 
-### Internet Archive
-- Search: `https://archive.org/advancedsearch.php?q=...&mediatype:movies&fl[]=identifier...&output=json`
-- Poster: `https://archive.org/services/img/<identifier>`
-- Detail: `https://archive.org/metadata/<identifier>` → pilih file `.mp4` (prioritas h264)
-- Stream: `https://archive.org/download/<identifier>/<file>`
+### Subtitle / dubbing (diverifikasi live)
+- `data.dubs[]` di detail: `{subjectId, lanName, original}`. **Setiap dub adalah subject penuh** — untuk memutar dub, panggil detail subject dub itu untuk `resourceId`/`seNum` sendiri lalu play-info dengan subjectId dub.
+- `data.resourceDetectors[]`: `{resourceId, name, totalEpisode}`. `resourceId` sering angka negatif raksasa (user upload) dan tetap valid untuk play-info/resource.
+- `get-ext-captions?subjectId=&resourceId=`: **hanya** untuk resourceId numerik positif (negatif → `400 PARAMS_ERROR invalid resource id`). Guard yang sama ada di client Android.
+- `get-stream-captions?subjectId=&streamId=`: streamId dari play-info (`streams[].id`/`streamId`). Return `data.extCaptions[] = {lan, lanName, url}` (bisa kosong).
+- `play-info` juga mengembalikan `data.subTitleList[]` dengan bentuk yang sama.
+- Kontrak web (h5) sebagai cadangan: `https://h5-api.aoneroom.com/wefeed-h5api-bff/subject/caption?subjectId=&id=<streamId>`; file media CDN web butuh `Referer: https://movieboxhd.net/`.
+- Parser caption menangani `extCaptions`/`captions`/`subTitleList`/`list`, dedupe per URL, suffix `(2)`, `(3)` untuk bahasa yang sama.
 
 ### iOS specifics
 - `Info.plist` wajib punya `CADisableMinimumFrameDurationOnPhone = true` (kalau tidak, Compose crash saat launch)
 - `connectionProxyDictionary` bertipe Kotlin `Map` (bridged cinterop)
 - `Dispatchers.IO` di native perlu `import kotlinx.coroutines.IO`
-- Banyak API Ktor/iOS hanya bisa diverifikasi via CI macOS
+- **`AVPlayerViewController` ada di `platform.AVKit`, bukan AVFoundation.**
+- **`NSObject` ada di `platform.darwin`, bukan Foundation.**
+- Pemakaian `CValue` (CMTime, CGRect, dll.) butuh opt-in: `@file:OptIn(ExperimentalForeignApi::class)`.
+- Gesture target-action: subclass `NSObject`, method `@ObjCAction` (dari `kotlinx.cinterop`), daftarkan lewat `UITapGestureRecognizer(target, action = NSSelectorFromString("...:"))`.
+- Banyak API Ktor/iOS hanya bisa diverifikasi via CI macOS.
+
+### Background download (batasan)
+- `beginBackgroundTaskWithName` hanya membeli waktu tambahan dari OS (detik–menit), bukan transfer tak terbatas. File ditulis ke `<nama>.part` lalu di-rename saat selesai, jadi transfer yang terputus tidak pernah tampil sebagai download lengkap.
+- Untuk transfer yang benar-benar jalan di background perlu `NSURLSessionConfiguration.backgroundSessionConfigurationWithIdentifier` + delegate `NSURLSessionDownloadDelegate` (belum diimplementasikan).
 
 ## Test yang ada (JVM)
 
@@ -91,4 +107,7 @@ Target iOS **hanya** dideklarasikan saat host macOS, jadi compile iOS terjadi di
 - `DohResolverTest`: lookup DoH asli
 - `LocalDohProxyTest`: CONNECT + TLS ke MovieBox via DoH
 - `MovieBoxClientTest`: API live (trending, search, detail, play streams / mirror)
-- `DownloadStoreTest`: unduh → file ada → hapus
+- `MovieBoxCaptionsTest`: detail extras (dubs/resources), stream list, caption endpoints live
+- `MovieBoxModelsTest`: parser detail/dubs/caption/play-info (offline)
+- `SubtitleParserTest`: SRT + WebVTT → cue (offline)
+- `DownloadStoreTest`: unduh → file ada (tanpa `.part`) → hapus

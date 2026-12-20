@@ -73,6 +73,7 @@ fun DetailScreen(
     var activeResourceId by remember(movie.id) { mutableStateOf<String?>(null) }
     var streams by remember(movie.id) { mutableStateOf<List<PlayStream>>(emptyList()) }
     var mirrorUrl by remember(movie.id) { mutableStateOf<String?>(null) }
+    var playError by remember(movie.id) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(movie.id, activeSubjectId, reload) {
@@ -269,6 +270,7 @@ fun DetailScreen(
                                         } else null
                                         val url = epStreams.firstOrNull()?.url ?: epMirror
                                         if (url != null) {
+                                            playError = null
                                             onPlay(
                                                 PlaybackRequest(
                                                     title = movie.title,
@@ -281,10 +283,16 @@ fun DetailScreen(
                                                     dubs = dubChoices,
                                                 ),
                                             )
+                                        } else {
+                                            playError = "Episode $ep tidak punya stream yang bisa diputar."
                                         }
                                     }
                                 }
                             }
+                        }
+                        playError?.let { message ->
+                            Spacer(Modifier.height(Spacing.sm))
+                            Text(message, style = EditorialType.caption, color = TextSecondary)
                         }
                     }
 

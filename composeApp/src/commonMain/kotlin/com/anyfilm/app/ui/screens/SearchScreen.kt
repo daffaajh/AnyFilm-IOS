@@ -53,8 +53,9 @@ fun SearchScreen(
     var results by remember { mutableStateOf<List<Movie>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var reload by remember { mutableStateOf(0) }
 
-    LaunchedEffect(query) {
+    LaunchedEffect(query, reload) {
         if (query.length < 2) {
             results = emptyList()
             error = null
@@ -64,10 +65,18 @@ fun SearchScreen(
         delay(450)
         loading = true
         error = null
-        val archive = runCatching { ArchiveApi.search(query) }.getOrDefault(emptyList())
-        val movieBox = runCatching { SharedMovieBoxClient.searchMovies(query) }.getOrDefault(emptyList())
+        val archiveResult = runCatching { ArchiveApi.search(query) }
+        val movieBoxResult = runCatching { SharedMovieBoxClient.searchMovies(query) }
+        val archive = archiveResult.getOrDefault(emptyList())
+        val movieBox = movieBoxResult.getOrDefault(emptyList())
         results = archive + movieBox
-        if (archive.isEmpty() && movieBox.isEmpty()) error = "No results"
+        if (archive.isEmpty() && movieBox.isEmpty()) {
+            error = when {
+                archiveResult.isFailure && movieBoxResult.isFailure ->
+                    archiveResult.exceptionOrNull()?.message ?: "Network error"
+                else -> "No results for \"$query\""
+            }
+        }
         loading = false
     }
 
@@ -123,7 +132,7 @@ fun SearchScreen(
             }
 
             loading -> LoadingBlock()
-            error != null -> ErrorBlock(error!!) { query = query }
+            error != null -> ErrorBlock(error!!) { reload++ }
             results.isEmpty() -> LoadingBlock(label = "No results")
             else -> results.forEach { item ->
                 Row(
