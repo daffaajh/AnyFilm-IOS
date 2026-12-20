@@ -1,5 +1,6 @@
 package com.anyfilm.app.ui.components
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -14,18 +15,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.text.font.FontWeight
@@ -193,6 +190,20 @@ fun MiniPill(text: String, modifier: Modifier = Modifier) {
 
 // ── Editorial content ───────────────────────────────────────────────────
 
+/** Flat play mark drawn with a path (no icon dependency). */
+@Composable
+fun PlayMark(modifier: Modifier = Modifier, tint: Color = TextSecondary) {
+    Canvas(modifier) {
+        val path = Path().apply {
+            moveTo(size.width * 0.25f, size.height * 0.08f)
+            lineTo(size.width * 0.25f, size.height * 0.92f)
+            lineTo(size.width * 0.9f, size.height * 0.5f)
+            close()
+        }
+        drawPath(path, color = tint)
+    }
+}
+
 @Composable
 fun MediaThumb(
     modifier: Modifier = Modifier,
@@ -203,12 +214,7 @@ fun MediaThumb(
         modifier = modifier.clip(shape).background(SurfaceHigher).aspectRatio(16f / 9f),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = Icons.Filled.PlayArrow,
-            contentDescription = null,
-            tint = TextSecondary,
-            modifier = Modifier.size(32.dp),
-        )
+        PlayMark(Modifier.size(32.dp))
         if (label != null) {
             Text(
                 text = label,
@@ -248,12 +254,7 @@ fun PosterCard(
                 .background(SurfaceHigher),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = Icons.Filled.Movie,
-                contentDescription = null,
-                tint = Slate,
-                modifier = Modifier.size(28.dp),
-            )
+            PlayMark(Modifier.size(28.dp), tint = Slate)
             if (badge != null) {
                 Text(
                     text = badge,
@@ -305,10 +306,10 @@ fun MostPopularRow(rank: Int, title: String, meta: String, modifier: Modifier = 
                 Spacer(Modifier.height(Spacing.xxs))
                 Text(meta, style = EditorialType.caption, color = TextSecondary)
             }
-            Icon(
-                imageVector = Icons.Filled.ChevronRight,
-                contentDescription = null,
-                tint = Slate,
+            Text(
+                text = "›",
+                style = EditorialType.headlineSm,
+                color = Slate,
             )
         }
         HorizontalDivider(color = HairlineDark)

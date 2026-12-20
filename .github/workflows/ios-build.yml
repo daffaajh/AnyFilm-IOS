@@ -127,6 +127,7 @@ jobs:
             echo "SMOKE TEST PASSED: app is running"
           else
             echo "SMOKE TEST FAILED: app is not running (crashed?)"
-            ls -la ~/Library/Logs/DiagnosticReports | tail -20 || true
+            CRASH=$(ls -t ~/Library/Logs/DiagnosticReports/AnyFilm-*.ips 2>/dev/null | head -1)
+            if [ -n "$CRASH" ]; then echo "--- crash report: $CRASH ---"; head -c 8000 "$CRASH"; fi
             exit 1
           fi
