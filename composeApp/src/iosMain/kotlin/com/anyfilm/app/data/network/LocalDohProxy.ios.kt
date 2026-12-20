@@ -157,14 +157,13 @@ class LocalDohProxy(private val provider: DohProvider = DohProvider.Cloudflare) 
     }
 
     private suspend fun pipe(from: Int, to: Int) = withContext(Dispatchers.IO) {
-        memScoped {
-            val buf = allocArray<ByteVar>(8192)
-            while (true) {
-                val n = read(from, buf, 8192.convert())
-                if (n <= 0) break
-                val bytes = ByteArray(n.toInt()) { i -> buf[i] }
-                writeAll(to, bytes)
+        val chunk = ByteArray(8192)
+        while (true) {
+            val n = chunk.usePinned { pinned ->
+                read(from, pinned.addressOf(0), chunk.size.convert())
             }
+            if (n <= 0) break
+            writeAll(to, chunk.copyOf(n.toInt()))
         }
     }
 
