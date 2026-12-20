@@ -73,6 +73,7 @@ data class PlayInfoResponse(
 @Serializable
 data class PlayInfoData(
     val streams: List<PlayStream> = emptyList(),
+    val streamList: List<PlayStream> = emptyList(),
 )
 
 @Serializable
@@ -86,7 +87,8 @@ data class PlayStream(
 )
 
 fun parsePlayStreams(raw: String): List<PlayStream> = try {
-    json.decodeFromString<PlayInfoResponse>(raw).data?.streams ?: emptyList()
+    val data = json.decodeFromString<PlayInfoResponse>(raw).data
+    data?.streams?.ifEmpty { data.streamList } ?: emptyList()
 } catch (_: Exception) {
     emptyList()
 }

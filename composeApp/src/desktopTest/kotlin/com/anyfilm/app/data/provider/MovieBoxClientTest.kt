@@ -66,7 +66,9 @@ class MovieBoxClientTest {
             println("DUBBING  $dubs")
             println("SUBTITLE $subtitles")
             println("EXT-CAPTIONS ${extCaptions?.take(300)}")
-            val streams = client.playStreams(movie.id, resourceId)
+            val rawPlay = client.playInfo(movie.id, resourceId, quality = "1080p")
+            println("PLAY RAW: ${rawPlay.take(900)}")
+            val streams = parsePlayStreams(rawPlay)
             streams.forEach {
                 println("STREAM ${it.format} ${it.resolutions} codec=${it.codecName} dur=${it.duration} url=${it.url}")
             }

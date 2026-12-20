@@ -39,7 +39,7 @@ class MovieBoxClient(private val region: String = "ID") {
         const val SEARCH_ENDPOINT = "/wefeed-mobile-bff/subject-api/search"
         const val TRENDING_ENDPOINT = "/wefeed-mobile-bff/subject-api/trending/v2"
         const val DETAIL_ENDPOINT = "/wefeed-mobile-bff/subject-api/get"
-        const val PLAY_INFO_ENDPOINT = "/wefeed-mobile-bff/subject-api/play-info"
+        const val PLAY_INFO_ENDPOINT = "/wefeed-mobile-bff/subject-api/play-info/v2"
 
         val HOSTS = listOf(
             "https://apig.inmoviebox.com",
