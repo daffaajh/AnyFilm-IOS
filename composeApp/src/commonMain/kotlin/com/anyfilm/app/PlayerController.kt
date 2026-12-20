@@ -1,0 +1,38 @@
+package com.anyfilm.app
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+
+/** Observable playback state shared by the platform player and the Compose controls. */
+class PlayerUiState {
+    var positionMs by mutableStateOf(0L)
+    var durationMs by mutableStateOf(0L)
+    var isPlaying by mutableStateOf(false)
+
+    /** Short HUD text ("-10s", "+10s", "Pause") set by gestures; cleared by the UI. */
+    var gestureLabel by mutableStateOf<String?>(null)
+}
+
+/**
+ * Handle over the native player so common code can drive playback
+ * (seek bar, skip buttons, double-tap gestures) without knowing the platform API.
+ */
+expect class PlayerController {
+    val state: PlayerUiState
+    fun play()
+    fun pause()
+    fun seekTo(positionMs: Long)
+}
+
+fun PlayerController.toggle() {
+    if (state.isPlaying) pause() else play()
+}
+
+fun PlayerController.seekBy(deltaMs: Long) {
+    seekTo((state.positionMs + deltaMs).coerceAtLeast(0L))
+}
+
+@Composable
+expect fun rememberPlayerController(url: String): PlayerController

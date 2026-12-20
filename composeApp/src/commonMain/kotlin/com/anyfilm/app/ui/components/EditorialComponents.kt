@@ -176,6 +176,26 @@ fun DarkPill(
     )
 }
 
+/** Selectable pill: mist fill when active, graphite when idle. */
+@Composable
+fun ChoicePill(
+    text: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit = {},
+) {
+    Text(
+        text = text,
+        style = EditorialType.button,
+        color = if (selected) Ink else TextPrimary,
+        modifier = modifier
+            .clip(PillShape)
+            .background(if (selected) TextPrimary else Graphite)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 17.dp, vertical = 6.dp),
+    )
+}
+
 @Composable
 fun MiniPill(text: String, modifier: Modifier = Modifier) {
     Text(

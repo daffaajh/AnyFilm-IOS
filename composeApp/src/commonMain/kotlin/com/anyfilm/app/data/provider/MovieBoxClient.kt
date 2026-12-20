@@ -42,6 +42,8 @@ class MovieBoxClient(private val region: String = "ID") {
         const val DETAIL_ENDPOINT = "/wefeed-mobile-bff/subject-api/get"
         const val PLAY_INFO_ENDPOINT = "/wefeed-mobile-bff/subject-api/play-info/v2"
         const val RESOURCE_ENDPOINT = "/wefeed-mobile-bff/subject-api/resource/v2"
+        const val EXT_CAPTIONS_ENDPOINT = "/wefeed-mobile-bff/subject-api/get-ext-captions"
+        const val STREAM_CAPTIONS_ENDPOINT = "/wefeed-mobile-bff/subject-api/get-stream-captions"
 
         val HOSTS = listOf(
             "https://apig.inmoviebox.com",
@@ -312,6 +314,51 @@ class MovieBoxClient(private val region: String = "ID") {
         ep: Int = 1,
         quality: String = "1080p",
     ): List<PlayStream> = parsePlayStreams(playInfo(subjectId, resourceId, se = se, ep = ep, quality = quality))
+
+    suspend fun playBundle(
+        subjectId: String,
+        resourceId: String,
+        se: Int = 1,
+        ep: Int = 1,
+        quality: String = "1080p",
+    ): PlayInfoData? = parsePlayInfo(
+        playInfo(subjectId, resourceId, se = se, ep = ep, quality = quality),
+    )
+
+    suspend fun detailExtras(subjectId: String): MovieBoxDetailExtras =
+        parseDetailExtras(detail(subjectId), fallbackSubjectId = subjectId)
+
+    /** Fetches an arbitrary text resource (subtitle .srt/.vtt files). */
+    suspend fun fetchText(url: String): String = http.get(url).bodyAsText()
+
+    suspend fun extCaptions(subjectId: String, resourceId: String): String =
+        getJson(EXT_CAPTIONS_ENDPOINT, mapOf("subjectId" to subjectId, "resourceId" to resourceId))
+
+    suspend fun streamCaptions(subjectId: String, streamId: String): String =
+        getJson(STREAM_CAPTIONS_ENDPOINT, mapOf("subjectId" to subjectId, "streamId" to streamId))
+
+    /**
+     * Collects every subtitle track available for a play session: the ones inline in
+     * play-info plus the external caption endpoints (per resource and per stream).
+     */
+    suspend fun subtitleTracks(
+        subjectId: String,
+        resourceId: String?,
+        streamId: String? = null,
+        playInfoRaw: String? = null,
+    ): List<MovieBoxSubtitle> {
+        val all = mutableListOf<MovieBoxSubtitle>()
+        if (playInfoRaw != null) all += parsePlaySubtitles(playInfoRaw)
+        // get-ext-captions only accepts positive numeric resource ids; user-uploaded
+        // resources are negative and answer PARAMS_ERROR (same guard as the Android client).
+        if (resourceId != null && resourceId.isNotEmpty() && resourceId != "0" && resourceId.all { it.isDigit() }) {
+            runCatching { all += parseCaptions(extCaptions(subjectId, resourceId)) }
+        }
+        if (streamId != null) {
+            runCatching { all += parseCaptions(streamCaptions(subjectId, streamId)) }
+        }
+        return dedupeSubtitles(all)
+    }
 
     /** Mirror fallback when play-info has no stream (same flow as the Android client). */
     var lastResourceRaw: String = ""

@@ -28,10 +28,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.text.style.TextOverflow
 import com.anyfilm.app.data.ArchiveApi
+import com.anyfilm.app.data.DubOption
 import com.anyfilm.app.data.Movie
 import com.anyfilm.app.data.MovieDetail
+import com.anyfilm.app.data.PlaybackRequest
 import com.anyfilm.app.data.Provider
 import com.anyfilm.app.data.download.DownloadStore
+import com.anyfilm.app.data.provider.MovieBoxDetailExtras
+import com.anyfilm.app.data.provider.PlayStream
 import com.anyfilm.app.data.provider.SharedMovieBoxClient
 import com.anyfilm.app.theme.CanvasDark
 import com.anyfilm.app.theme.EditorialType
@@ -39,6 +43,7 @@ import com.anyfilm.app.theme.HairlineDark
 import com.anyfilm.app.theme.Spacing
 import com.anyfilm.app.theme.TextHeadline
 import com.anyfilm.app.theme.TextSecondary
+import com.anyfilm.app.ui.components.ChoicePill
 import com.anyfilm.app.ui.components.DarkPill
 import com.anyfilm.app.ui.components.ErrorBlock
 import com.anyfilm.app.ui.components.LoadingBlock
@@ -51,7 +56,7 @@ import kotlinx.coroutines.launch
 fun DetailScreen(
     movie: Movie,
     onBack: () -> Unit,
-    onPlay: (String) -> Unit,
+    onPlay: (PlaybackRequest) -> Unit,
     onOpen: (Movie) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -63,36 +68,37 @@ fun DetailScreen(
     var downloading by remember(movie.id) { mutableStateOf(false) }
     var downloadProgress by remember(movie.id) { mutableStateOf(0f) }
     var downloaded by remember(movie.id) { mutableStateOf(false) }
-    var resourceId by remember(movie.id) { mutableStateOf<String?>(null) }
-    var episodeCount by remember(movie.id) { mutableStateOf(0) }
+    var extras by remember(movie.id) { mutableStateOf<MovieBoxDetailExtras?>(null) }
+    var activeSubjectId by remember(movie.id) { mutableStateOf(movie.id) }
+    var activeResourceId by remember(movie.id) { mutableStateOf<String?>(null) }
+    var streams by remember(movie.id) { mutableStateOf<List<PlayStream>>(emptyList()) }
+    var mirrorUrl by remember(movie.id) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(movie.id, reload) {
+    LaunchedEffect(movie.id, activeSubjectId, reload) {
         loading = true
         error = null
+        detail = null
+        streams = emptyList()
+        mirrorUrl = null
         if (movie.provider == Provider.MovieBox) {
             runCatching {
                 val client = SharedMovieBoxClient
-                val raw = client.detail(movie.id)
-                val rid = Regex("\"resourceId\"\\s*:\\s*\"?(-?\\d+)")
-                    .find(raw)?.groupValues?.get(1)
-                resourceId = rid
-                episodeCount = Regex("\"seNum\"\\s*:\\s*(\\d+)")
-                    .find(raw)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-                val streams = if (rid != null) client.playStreams(movie.id, rid) else emptyList()
-                val mirror = if (streams.isEmpty()) {
-                    client.resourceMirrors(movie.id).firstOrNull()?.playUrl
+                val ex = client.detailExtras(activeSubjectId)
+                extras = ex
+                if (activeResourceId == null) activeResourceId = ex.resourceId
+                val rid = activeResourceId ?: ex.resourceId
+                val playStreams = if (rid != null) client.playStreams(activeSubjectId, rid) else emptyList()
+                streams = playStreams
+                val mirror = if (playStreams.isEmpty()) {
+                    client.resourceMirrors(activeSubjectId).firstOrNull()?.playUrl
                 } else null
-                val description = Regex("\"description\"\\s*:\\s*\"([^\"]*)\"")
-                    .find(raw)?.groupValues?.get(1)
-                    ?.replace("\\u0026", "&")
-                    ?.replace("&#x20;", " ")
-                    ?: ""
+                mirrorUrl = mirror
                 MovieDetail(
                     movie = movie,
-                    description = description,
-                    streamUrl = streams.firstOrNull()?.url ?: mirror,
-                    sizeHint = streams.firstOrNull()?.resolutions,
+                    description = ex.description,
+                    streamUrl = playStreams.firstOrNull()?.url ?: mirror,
+                    sizeHint = playStreams.firstOrNull()?.resolutions,
                 )
             }.onSuccess { detail = it }.onFailure { error = it.message ?: "Network error" }
         } else {
@@ -104,6 +110,23 @@ fun DetailScreen(
         }
         loading = false
     }
+
+    val dubChoices: List<DubOption> = buildList {
+        add(DubOption(movie.id, "Original"))
+        extras?.dubs?.forEach { dub ->
+            if (dub.subjectId.isNotBlank() && dub.subjectId != movie.id) {
+                add(
+                    DubOption(
+                        subjectId = dub.subjectId,
+                        label = dub.lanName.ifBlank { if (dub.original) "Original" else "Dub" },
+                        original = dub.original,
+                    ),
+                )
+            }
+        }
+    }.distinctBy { it.subjectId }
+
+    val detailUrl = detail?.streamUrl
 
     Column(
         modifier
@@ -151,9 +174,19 @@ fun DetailScreen(
 
                     Spacer(Modifier.height(Spacing.lg))
                     Row(horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
-                        val streamUrl = info.streamUrl
-                        if (streamUrl != null) {
-                            DarkPill("Play") { onPlay(streamUrl) }
+                        if (detailUrl != null) {
+                            DarkPill("Play") {
+                                onPlay(
+                                    PlaybackRequest(
+                                        title = movie.title,
+                                        streamUrl = detailUrl,
+                                        provider = movie.provider,
+                                        subjectId = activeSubjectId.takeIf { movie.provider == Provider.MovieBox },
+                                        resourceId = activeResourceId,
+                                        dubs = dubChoices,
+                                    ),
+                                )
+                            }
                         } else {
                             DarkPill("No stream") {}
                         }
@@ -164,11 +197,11 @@ fun DetailScreen(
                                 else -> "Download"
                             },
                         ) {
-                            if (streamUrl != null && !downloading) {
+                            if (detailUrl != null && !downloading) {
                                 scope.launch {
                                     downloading = true
                                     downloaded = false
-                                    val entry = DownloadStore.download(info.movie.title, streamUrl) {
+                                    val entry = DownloadStore.download(info.movie.title, detailUrl) {
                                         downloadProgress = it
                                     }
                                     downloading = false
@@ -179,21 +212,76 @@ fun DetailScreen(
                         DarkPill("Cast") {}
                     }
 
-                    if (movie.provider == Provider.MovieBox && episodeCount > 0 && resourceId != null) {
-                        Spacer(Modifier.height(Spacing.lg))
+                    if (dubChoices.size > 1) {
+                        Spacer(Modifier.height(Spacing.xl))
+                        SectionEyebrow("Audio")
+                        Spacer(Modifier.height(Spacing.md))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                            items((1..episodeCount.coerceAtMost(24)).toList()) { ep ->
+                            items(dubChoices) { dub ->
+                                ChoicePill(dub.label, selected = dub.subjectId == activeSubjectId) {
+                                    if (dub.subjectId != activeSubjectId) {
+                                        activeSubjectId = dub.subjectId
+                                        activeResourceId = null
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val resources = extras?.resources ?: emptyList()
+                    if (resources.isNotEmpty()) {
+                        Spacer(Modifier.height(Spacing.lg))
+                        SectionEyebrow("Server")
+                        Spacer(Modifier.height(Spacing.md))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                            items(resources) { res ->
+                                ChoicePill(res.name, selected = res.resourceId == activeResourceId) {
+                                    if (res.resourceId != activeResourceId) {
+                                        activeResourceId = res.resourceId
+                                        reload++
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val episodeCount = extras?.resources
+                        ?.firstOrNull { it.resourceId == activeResourceId }
+                        ?.totalEpisode
+                        ?.takeIf { it > 0 }
+                        ?: extras?.seNum
+                        ?: 0
+                    if (movie.provider == Provider.MovieBox && episodeCount > 0 && activeResourceId != null) {
+                        Spacer(Modifier.height(Spacing.lg))
+                        SectionEyebrow("Episodes")
+                        Spacer(Modifier.height(Spacing.md))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                            items((1..episodeCount.coerceAtMost(60)).toList()) { ep ->
                                 DarkPill("E$ep") {
                                     scope.launch {
-                                        val streams = SharedMovieBoxClient.playStreams(
-                                            movie.id, resourceId!!, se = 1, ep = ep,
+                                        val client = SharedMovieBoxClient
+                                        val epStreams = client.playStreams(
+                                            activeSubjectId, activeResourceId!!, se = 1, ep = ep,
                                         )
-                                        val mirror = if (streams.isEmpty()) {
-                                            SharedMovieBoxClient.resourceMirrors(movie.id, se = 1, ep = ep)
+                                        val epMirror = if (epStreams.isEmpty()) {
+                                            client.resourceMirrors(activeSubjectId, se = 1, ep = ep)
                                                 .firstOrNull()?.playUrl
                                         } else null
-                                        val url = streams.firstOrNull()?.url ?: mirror
-                                        if (url != null) onPlay(url)
+                                        val url = epStreams.firstOrNull()?.url ?: epMirror
+                                        if (url != null) {
+                                            onPlay(
+                                                PlaybackRequest(
+                                                    title = movie.title,
+                                                    streamUrl = url,
+                                                    provider = movie.provider,
+                                                    subjectId = activeSubjectId,
+                                                    resourceId = activeResourceId,
+                                                    se = 1,
+                                                    ep = ep,
+                                                    dubs = dubChoices,
+                                                ),
+                                            )
+                                        }
                                     }
                                 }
                             }

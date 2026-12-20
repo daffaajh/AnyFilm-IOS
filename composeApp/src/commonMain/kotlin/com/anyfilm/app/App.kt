@@ -5,11 +5,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import com.anyfilm.app.data.Movie
+import com.anyfilm.app.data.PlaybackRequest
 import com.anyfilm.app.theme.AnyFilmTheme
 import com.anyfilm.app.theme.CanvasDark
 import com.anyfilm.app.ui.components.BottomBar
@@ -26,7 +26,7 @@ sealed interface Route {
     data object Downloads : Route
     data object Profile : Route
     data class Detail(val movie: Movie) : Route
-    data class Player(val title: String, val streamUrl: String) : Route
+    data class Player(val request: PlaybackRequest) : Route
 }
 
 private val Tabs = listOf(Route.Home, Route.Search, Route.Downloads, Route.Profile)
@@ -57,7 +57,7 @@ fun App() {
                     )
 
                     Route.Downloads -> DownloadsScreen(
-                        onPlay = { title, path -> push(Route.Player(title, path)) },
+                        onPlay = { title, path -> push(Route.Player(PlaybackRequest(title, path))) },
                     )
 
                     Route.Profile -> ProfileScreen()
@@ -65,13 +65,12 @@ fun App() {
                     is Route.Detail -> DetailScreen(
                         movie = current.movie,
                         onBack = pop,
-                        onPlay = { push(Route.Player(current.movie.title, it)) },
+                        onPlay = { push(Route.Player(it)) },
                         onOpen = { push(Route.Detail(it)) },
                     )
 
                     is Route.Player -> PlayerScreen(
-                        title = current.title,
-                        streamUrl = current.streamUrl,
+                        request = current.request,
                         onBack = pop,
                     )
                 }

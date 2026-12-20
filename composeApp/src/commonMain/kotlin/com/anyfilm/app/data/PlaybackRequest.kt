@@ -1,0 +1,20 @@
+package com.anyfilm.app.data
+
+/** One audio track (dub) of a title. Each dub is its own subject on MovieBox. */
+data class DubOption(
+    val subjectId: String,
+    val label: String,
+    val original: Boolean = false,
+)
+
+/** Everything the player needs to (re)resolve a stream, subtitles and audio tracks. */
+data class PlaybackRequest(
+    val title: String,
+    val streamUrl: String,
+    val provider: Provider = Provider.Archive,
+    val subjectId: String? = null,
+    val resourceId: String? = null,
+    val se: Int = 1,
+    val ep: Int = 1,
+    val dubs: List<DubOption> = emptyList(),
+)

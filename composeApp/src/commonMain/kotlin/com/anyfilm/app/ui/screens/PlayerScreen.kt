@@ -2,6 +2,8 @@ package com.anyfilm.app.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,29 +12,128 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import com.anyfilm.app.VideoPlayer
+import com.anyfilm.app.data.DubOption
+import com.anyfilm.app.data.PlaybackRequest
+import com.anyfilm.app.data.Provider
+import com.anyfilm.app.data.provider.MovieBoxDetailExtras
+import com.anyfilm.app.data.provider.MovieBoxDub
+import com.anyfilm.app.data.provider.MovieBoxSubtitle
+import com.anyfilm.app.data.provider.PlayStream
+import com.anyfilm.app.data.provider.SharedMovieBoxClient
+import com.anyfilm.app.data.provider.dedupeSubtitles
+import com.anyfilm.app.data.provider.parsePlayInfo
+import com.anyfilm.app.data.subtitle.SubtitleCue
+import com.anyfilm.app.data.subtitle.cueAt
+import com.anyfilm.app.data.subtitle.parseSubtitleCues
+import com.anyfilm.app.rememberPlayerController
+import com.anyfilm.app.seekBy
 import com.anyfilm.app.theme.CanvasDark
 import com.anyfilm.app.theme.EditorialType
 import com.anyfilm.app.theme.HairlineDark
 import com.anyfilm.app.theme.Spacing
 import com.anyfilm.app.theme.TextHeadline
 import com.anyfilm.app.theme.TextSecondary
+import com.anyfilm.app.toggle
+import com.anyfilm.app.ui.components.ChoicePill
 import com.anyfilm.app.ui.components.DarkPill
+import com.anyfilm.app.ui.components.SectionEyebrow
+import kotlinx.coroutines.delay
 
 @Composable
 fun PlayerScreen(
-    title: String,
-    streamUrl: String,
+    request: PlaybackRequest,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier.fillMaxSize().background(CanvasDark)) {
+    var streamUrl by remember(request) { mutableStateOf(request.streamUrl) }
+    val controller = rememberPlayerController(streamUrl)
+    var streams by remember(request) { mutableStateOf<List<PlayStream>>(emptyList()) }
+    var subtitles by remember(request) { mutableStateOf<List<MovieBoxSubtitle>>(emptyList()) }
+    var selectedSubtitle by remember(request) { mutableStateOf<MovieBoxSubtitle?>(null) }
+    var cues by remember(request) { mutableStateOf<List<SubtitleCue>>(emptyList()) }
+    var activeSubjectId by remember(request) { mutableStateOf(request.subjectId) }
+    var activeResourceId by remember(request) { mutableStateOf(request.resourceId) }
+    var dubs by remember(request) { mutableStateOf(request.dubs) }
+    var status by remember(request) { mutableStateOf<String?>(null) }
+
+    // Resolve streams and subtitle tracks for the active subject/resource.
+    LaunchedEffect(activeSubjectId, activeResourceId, request.se, request.ep) {
+        val subjectId = activeSubjectId ?: return@LaunchedEffect
+        if (request.provider != Provider.MovieBox) return@LaunchedEffect
+        status = "Memuat stream…"
+        runCatching {
+            val client = SharedMovieBoxClient
+            var rid = activeResourceId
+            var ex: MovieBoxDetailExtras? = null
+            if (rid == null) {
+                ex = client.detailExtras(subjectId)
+                rid = ex.resourceId
+                activeResourceId = rid
+                dubs = mergeDubOptions(dubs, ex.dubs)
+            }
+            if (rid == null) {
+                status = "Resource tidak ditemukan"
+                return@runCatching
+            }
+            val raw = client.playInfo(subjectId, rid, se = request.se, ep = request.ep)
+            val info = parsePlayInfo(raw)
+            val list = info?.let { it.streams.ifEmpty { it.streamList } } ?: emptyList()
+            streams = list
+            list.firstOrNull()?.let { first ->
+                if (first.url.isNotBlank()) streamUrl = first.url
+            }
+            val tracks = client.subtitleTracks(
+                subjectId = subjectId,
+                resourceId = rid,
+                streamId = list.firstOrNull()?.streamKey,
+                playInfoRaw = raw,
+            )
+            subtitles = dedupeSubtitles(tracks + (ex?.subtitles ?: emptyList()))
+            status = null
+        }.onFailure { status = it.message ?: "Gagal memuat stream" }
+    }
+
+    // Load the selected subtitle file and turn it into timed cues.
+    LaunchedEffect(selectedSubtitle) {
+        val sub = selectedSubtitle ?: return@LaunchedEffect
+        cues = emptyList()
+        val raw = runCatching { SharedMovieBoxClient.fetchText(sub.url) }.getOrNull()
+        cues = raw?.let { parseSubtitleCues(it) } ?: emptyList()
+        if (cues.isEmpty()) status = "Subtitle ${sub.label} tidak bisa dimuat"
+    }
+
+    LaunchedEffect(controller.state.gestureLabel) {
+        val label = controller.state.gestureLabel ?: return@LaunchedEffect
+        delay(800)
+        if (controller.state.gestureLabel == label) controller.state.gestureLabel = null
+    }
+
+    Column(
+        modifier
+            .fillMaxSize()
+            .background(CanvasDark)
+            .verticalScroll(rememberScrollState()),
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -48,24 +149,150 @@ fun PlayerScreen(
         }
         HorizontalDivider(color = HairlineDark)
 
-        VideoPlayer(
-            url = streamUrl,
-            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
-        )
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
+            VideoPlayer(
+                url = streamUrl,
+                modifier = Modifier.fillMaxSize(),
+                controller = controller,
+            )
+            cues.cueAt(controller.state.positionMs)?.let { cue ->
+                Text(
+                    text = cue.text,
+                    style = EditorialType.body,
+                    color = Color.White,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = Spacing.lg, vertical = Spacing.xxl)
+                        .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(4.dp))
+                        .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+                )
+            }
+            controller.state.gestureLabel?.let { label ->
+                Text(
+                    text = label,
+                    style = EditorialType.headlineSm,
+                    color = Color.White,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                        .padding(horizontal = Spacing.lg, vertical = Spacing.sm),
+                )
+            }
+        }
 
         Column(Modifier.padding(horizontal = Spacing.lg)) {
             Spacer(Modifier.height(Spacing.lg))
-            Text(title, style = EditorialType.headlineMd, color = TextHeadline)
+            Text(request.title, style = EditorialType.headlineMd, color = TextHeadline)
             Spacer(Modifier.height(Spacing.xxs))
             Text(
-                text = streamUrl,
+                text = status ?: (selectedSubtitle?.let { "Subtitle: ${it.label}" } ?: "Double-tap kiri/kanan untuk −10s/+10s"),
                 style = EditorialType.caption,
                 color = TextSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.height(Spacing.lg))
+            Spacer(Modifier.height(Spacing.md))
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                DarkPill("−10s") { controller.seekBy(-10_000) }
+                DarkPill(if (controller.state.isPlaying) "Pause" else "Play") { controller.toggle() }
+                DarkPill("+10s") { controller.seekBy(10_000) }
+                Spacer(Modifier.height(Spacing.xxs))
+                Text(
+                    text = "${formatTime(controller.state.positionMs)} / ${formatTime(controller.state.durationMs)}",
+                    style = EditorialType.caption,
+                    color = TextSecondary,
+                )
+            }
+
+            val duration = controller.state.durationMs
+            if (duration > 0) {
+                Spacer(Modifier.height(Spacing.xs))
+                Slider(
+                    value = (controller.state.positionMs.toFloat() / duration).coerceIn(0f, 1f),
+                    onValueChange = { fraction -> controller.seekTo((fraction * duration).toLong()) },
+                )
+            }
+
+            if (streams.size > 1) {
+                Spacer(Modifier.height(Spacing.lg))
+                SectionEyebrow("Quality")
+                Spacer(Modifier.height(Spacing.md))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                    items(streams, key = { it.url }) { stream ->
+                        ChoicePill(stream.label, selected = stream.url == streamUrl) {
+                            streamUrl = stream.url
+                        }
+                    }
+                }
+            }
+
+            if (subtitles.isNotEmpty()) {
+                Spacer(Modifier.height(Spacing.lg))
+                SectionEyebrow("Subtitle")
+                Spacer(Modifier.height(Spacing.md))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                    item {
+                        ChoicePill("Off", selected = selectedSubtitle == null) {
+                            selectedSubtitle = null
+                            cues = emptyList()
+                        }
+                    }
+                    items(subtitles, key = { it.url }) { sub ->
+                        ChoicePill(sub.label, selected = selectedSubtitle?.url == sub.url) {
+                            selectedSubtitle = sub
+                        }
+                    }
+                }
+            }
+
+            if (dubs.size > 1) {
+                Spacer(Modifier.height(Spacing.lg))
+                SectionEyebrow("Audio")
+                Spacer(Modifier.height(Spacing.md))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                    items(dubs, key = { it.subjectId }) { dub ->
+                        ChoicePill(dub.label, selected = dub.subjectId == activeSubjectId) {
+                            if (dub.subjectId != activeSubjectId) {
+                                activeSubjectId = dub.subjectId
+                                activeResourceId = null
+                                streams = emptyList()
+                                subtitles = emptyList()
+                                selectedSubtitle = null
+                                cues = emptyList()
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(Spacing.xl))
             DarkPill("Back to detail") { onBack() }
+            Spacer(Modifier.height(Spacing.huge))
         }
     }
+}
+
+private fun mergeDubOptions(current: List<DubOption>, extrasDubs: List<MovieBoxDub>): List<DubOption> {
+    val result = current.toMutableList()
+    extrasDubs.forEach { dub ->
+        if (dub.subjectId.isNotBlank() && result.none { it.subjectId == dub.subjectId }) {
+            result.add(
+                DubOption(
+                    subjectId = dub.subjectId,
+                    label = dub.lanName.ifBlank { if (dub.original) "Original" else "Dub" },
+                    original = dub.original,
+                ),
+            )
+        }
+    }
+    return result
+}
+
+private fun formatTime(ms: Long): String {
+    val total = (ms / 1000).coerceAtLeast(0)
+    val minutes = total / 60
+    val seconds = total % 60
+    return "$minutes:${seconds.toString().padStart(2, '0')}"
 }
