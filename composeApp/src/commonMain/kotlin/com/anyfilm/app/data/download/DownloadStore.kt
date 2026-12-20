@@ -1,6 +1,7 @@
 package com.anyfilm.app.data.download
 
 import androidx.compose.runtime.mutableStateListOf
+import com.anyfilm.app.data.Notifications
 import com.anyfilm.app.data.network.createHttpClient
 import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsChannel
@@ -52,6 +53,7 @@ object DownloadStore {
         url: String,
         onProgress: (Float) -> Unit = {},
     ): DownloadEntry? {
+        Notifications.requestPermission()
         // Keep running when the app is minimized (bounded by the OS on iOS).
         val backgroundTask = PlatformBackground.beginTask("AnyFilm download")
         try {
@@ -83,6 +85,7 @@ object DownloadStore {
                     val entry = DownloadEntry(title, safeName, received)
                     entries.add(entry)
                     persist()
+                    Notifications.notify("Download selesai", "$title siap ditonton offline")
                     entry
                 } catch (_: Exception) {
                     runCatching { sink.close() }

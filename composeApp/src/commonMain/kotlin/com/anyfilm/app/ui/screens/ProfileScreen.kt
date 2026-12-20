@@ -1,6 +1,7 @@
 package com.anyfilm.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,12 +16,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.anyfilm.app.data.Notifications
 import com.anyfilm.app.theme.CanvasDark
 import com.anyfilm.app.theme.EditorialType
 import com.anyfilm.app.theme.HairlineDark
 import com.anyfilm.app.theme.Spacing
 import com.anyfilm.app.theme.TextHeadline
 import com.anyfilm.app.theme.TextSecondary
+import com.anyfilm.app.ui.components.DarkPill
+import com.anyfilm.app.ui.components.SectionEyebrow
 
 @Composable
 fun ProfileScreen(modifier: Modifier = Modifier) {
@@ -44,6 +48,18 @@ fun ProfileScreen(modifier: Modifier = Modifier) {
         SettingRow("Minimum iOS", "15.0")
         SettingRow("Version", "1.0 · M1")
         SettingRow("Made with", "Compose Multiplatform")
+
+        Column(Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.xl)) {
+            SectionEyebrow("Notifications")
+            Spacer(Modifier.height(Spacing.md))
+            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                DarkPill("Enable") { Notifications.requestPermission() }
+                DarkPill("Send test") {
+                    Notifications.notify("AnyFilm", "Notifikasi lokal iOS berjalan.")
+                }
+            }
+        }
+        HorizontalDivider(color = HairlineDark)
     }
 }
 
