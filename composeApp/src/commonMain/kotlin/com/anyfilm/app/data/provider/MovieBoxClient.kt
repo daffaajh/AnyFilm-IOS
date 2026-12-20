@@ -308,8 +308,10 @@ class MovieBoxClient(private val region: String = "ID") {
     suspend fun playStreams(
         subjectId: String,
         resourceId: String,
+        se: Int = 1,
+        ep: Int = 1,
         quality: String = "1080p",
-    ): List<PlayStream> = parsePlayStreams(playInfo(subjectId, resourceId, quality = quality))
+    ): List<PlayStream> = parsePlayStreams(playInfo(subjectId, resourceId, se = se, ep = ep, quality = quality))
 
     /** Mirror fallback when play-info has no stream (same flow as the Android client). */
     var lastResourceRaw: String = ""

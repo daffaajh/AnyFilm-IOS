@@ -63,6 +63,8 @@ fun DetailScreen(
     var downloading by remember(movie.id) { mutableStateOf(false) }
     var downloadProgress by remember(movie.id) { mutableStateOf(0f) }
     var downloaded by remember(movie.id) { mutableStateOf(false) }
+    var resourceId by remember(movie.id) { mutableStateOf<String?>(null) }
+    var episodeCount by remember(movie.id) { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(movie.id, reload) {
@@ -72,9 +74,12 @@ fun DetailScreen(
             runCatching {
                 val client = SharedMovieBoxClient
                 val raw = client.detail(movie.id)
-                val resourceId = Regex("\"resourceId\"\\s*:\\s*\"?(-?\\d+)")
+                val rid = Regex("\"resourceId\"\\s*:\\s*\"?(-?\\d+)")
                     .find(raw)?.groupValues?.get(1)
-                val streams = if (resourceId != null) client.playStreams(movie.id, resourceId) else emptyList()
+                resourceId = rid
+                episodeCount = Regex("\"seNum\"\\s*:\\s*(\\d+)")
+                    .find(raw)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                val streams = if (rid != null) client.playStreams(movie.id, rid) else emptyList()
                 val mirror = if (streams.isEmpty()) {
                     client.resourceMirrors(movie.id).firstOrNull()?.playUrl
                 } else null
@@ -172,6 +177,27 @@ fun DetailScreen(
                             }
                         }
                         DarkPill("Cast") {}
+                    }
+
+                    if (movie.provider == Provider.MovieBox && episodeCount > 0 && resourceId != null) {
+                        Spacer(Modifier.height(Spacing.lg))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                            items((1..episodeCount.coerceAtMost(24)).toList()) { ep ->
+                                DarkPill("E$ep") {
+                                    scope.launch {
+                                        val streams = SharedMovieBoxClient.playStreams(
+                                            movie.id, resourceId!!, se = 1, ep = ep,
+                                        )
+                                        val mirror = if (streams.isEmpty()) {
+                                            SharedMovieBoxClient.resourceMirrors(movie.id, se = 1, ep = ep)
+                                                .firstOrNull()?.playUrl
+                                        } else null
+                                        val url = streams.firstOrNull()?.url ?: mirror
+                                        if (url != null) onPlay(url)
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     if (info.description.isNotBlank()) {
