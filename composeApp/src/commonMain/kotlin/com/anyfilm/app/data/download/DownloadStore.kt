@@ -51,36 +51,47 @@ object DownloadStore {
         title: String,
         url: String,
         onProgress: (Float) -> Unit = {},
-    ): DownloadEntry? = withContext(Dispatchers.IO) {
-        val safeName = title
-            .replace(Regex("[^A-Za-z0-9._ -]"), "_")
-            .trim()
-            .take(80)
-            .ifBlank { "film" } + ".mp4"
-
-        val sink = FileSink(PlatformFiles.documentsDir() + "/" + safeName)
+    ): DownloadEntry? {
+        // Keep running when the app is minimized (bounded by the OS on iOS).
+        val backgroundTask = PlatformBackground.beginTask("AnyFilm download")
         try {
-            val response = http.get(url)
-            val total = response.contentLength() ?: -1L
-            val channel = response.bodyAsChannel()
-            val buffer = ByteArray(64 * 1024)
-            var received = 0L
-            while (true) {
-                val n = channel.readAvailable(buffer, 0, buffer.size)
-                if (n <= 0) break
-                sink.write(buffer, 0, n)
-                received += n
-                if (total > 0) onProgress(received.toFloat() / total)
+            return withContext(Dispatchers.IO) {
+                val safeName = title
+                    .replace(Regex("[^A-Za-z0-9._ -]"), "_")
+                    .trim()
+                    .take(80)
+                    .ifBlank { "film" } + ".mp4"
+                val partName = "$safeName.part"
+
+                val sink = FileSink(PlatformFiles.documentsDir() + "/" + partName)
+                try {
+                    val response = http.get(url)
+                    val total = response.contentLength() ?: -1L
+                    val channel = response.bodyAsChannel()
+                    val buffer = ByteArray(64 * 1024)
+                    var received = 0L
+                    while (true) {
+                        val n = channel.readAvailable(buffer, 0, buffer.size)
+                        if (n <= 0) break
+                        sink.write(buffer, 0, n)
+                        received += n
+                        if (total > 0) onProgress(received.toFloat() / total)
+                    }
+                    sink.close()
+                    // Only publish the file once the transfer completed.
+                    if (!PlatformFiles.move(partName, safeName)) return@withContext null
+                    val entry = DownloadEntry(title, safeName, received)
+                    entries.add(entry)
+                    persist()
+                    entry
+                } catch (_: Exception) {
+                    runCatching { sink.close() }
+                    PlatformFiles.delete(partName)
+                    null
+                }
             }
-            sink.close()
-            val entry = DownloadEntry(title, safeName, received)
-            entries.add(entry)
-            persist()
-            entry
-        } catch (_: Exception) {
-            runCatching { sink.close() }
-            PlatformFiles.delete(safeName)
-            null
+        } finally {
+            PlatformBackground.endTask(backgroundTask)
         }
     }
 

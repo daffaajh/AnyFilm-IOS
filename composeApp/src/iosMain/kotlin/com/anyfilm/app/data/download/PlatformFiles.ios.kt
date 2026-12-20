@@ -55,6 +55,12 @@ actual object PlatformFiles {
 
     actual fun delete(name: String): Boolean =
         NSFileManager.defaultManager.removeItemAtPath(path(name), error = null)
+
+    actual fun move(fromName: String, toName: String): Boolean {
+        val target = path(toName)
+        NSFileManager.defaultManager.removeItemAtPath(target, error = null)
+        return NSFileManager.defaultManager.moveItemAtPath(path(fromName), target, null)
+    }
 }
 
 @OptIn(ExperimentalForeignApi::class)

@@ -6,6 +6,7 @@ expect object PlatformFiles {
     fun readText(name: String): String?
     fun writeText(name: String, text: String)
     fun delete(name: String): Boolean
+    fun move(fromName: String, toName: String): Boolean
 }
 
 /** Streaming file sink so downloads never load a whole film into memory. */

@@ -20,6 +20,13 @@ actual object PlatformFiles {
 
     actual fun delete(name: String): Boolean =
         runCatching { File(documentsDir(), name).delete() }.getOrDefault(false)
+
+    actual fun move(fromName: String, toName: String): Boolean = runCatching {
+        val from = File(documentsDir(), fromName)
+        val to = File(documentsDir(), toName)
+        if (to.exists()) to.delete()
+        from.renameTo(to)
+    }.getOrDefault(false)
 }
 
 actual class FileSink actual constructor(path: String) {

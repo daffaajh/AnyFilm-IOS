@@ -14,6 +14,7 @@ class DownloadStoreTest {
         println("downloaded=$entry progress=$lastProgress")
         assertTrue(entry != null && entry.sizeBytes > 0, "expected a downloaded file")
         assertTrue(PlatformFiles.readText(entry.fileName) != null, "file should exist on disk")
+        assertTrue(PlatformFiles.readText(entry.fileName + ".part") == null, "no partial file should remain")
 
         DownloadStore.delete(entry)
         assertTrue(DownloadStore.entries.none { it.fileName == entry.fileName })
