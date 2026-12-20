@@ -11,9 +11,10 @@ kotlin {
     // Kotlin/Native iOS targets can only be built on a macOS host.
     // On Windows the project still configures for the desktop target,
     // and GitHub Actions (macos runner) builds the iOS framework.
+    // iosX64 (Intel simulator) is not supported by Compose Multiplatform 1.13+.
     val hostIsMac = System.getProperty("os.name").startsWith("Mac")
     if (hostIsMac) {
-        listOf(iosArm64(), iosSimulatorArm64(), iosX64()).forEach { iosTarget ->
+        listOf(iosArm64(), iosSimulatorArm64()).forEach { iosTarget ->
             iosTarget.binaries.framework {
                 baseName = "ComposeApp"
                 isStatic = true
