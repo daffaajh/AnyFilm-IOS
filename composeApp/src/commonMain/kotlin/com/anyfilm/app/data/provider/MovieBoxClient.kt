@@ -314,3 +314,6 @@ class MovieBoxClient(private val region: String = "ID") {
         quality: String = "1080p",
     ): List<PlayStream> = parsePlayStreams(playInfo(subjectId, resourceId, quality = quality))
 }
+
+/** Shared instance so the visitor token is reused across screens. */
+val SharedMovieBoxClient: MovieBoxClient by lazy { MovieBoxClient(region = "ID") }

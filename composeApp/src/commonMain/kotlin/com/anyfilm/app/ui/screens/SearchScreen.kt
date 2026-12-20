@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import com.anyfilm.app.data.ArchiveApi
 import com.anyfilm.app.data.Movie
 import com.anyfilm.app.data.TrendingTopics
+import com.anyfilm.app.data.provider.SharedMovieBoxClient
 import com.anyfilm.app.theme.CanvasDark
 import com.anyfilm.app.theme.EditorialType
 import com.anyfilm.app.theme.HairlineDark
@@ -63,9 +64,10 @@ fun SearchScreen(
         delay(450)
         loading = true
         error = null
-        runCatching { ArchiveApi.search(query) }
-            .onSuccess { results = it }
-            .onFailure { error = it.message ?: "Network error" }
+        val archive = runCatching { ArchiveApi.search(query) }.getOrDefault(emptyList())
+        val movieBox = runCatching { SharedMovieBoxClient.searchMovies(query) }.getOrDefault(emptyList())
+        results = archive + movieBox
+        if (archive.isEmpty() && movieBox.isEmpty()) error = "No results"
         loading = false
     }
 

@@ -29,6 +29,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import com.anyfilm.app.data.ArchiveApi
 import com.anyfilm.app.data.Movie
 import com.anyfilm.app.data.MovieDetail
+import com.anyfilm.app.data.Provider
+import com.anyfilm.app.data.provider.SharedMovieBoxClient
 import com.anyfilm.app.theme.CanvasDark
 import com.anyfilm.app.theme.EditorialType
 import com.anyfilm.app.theme.HairlineDark
@@ -59,11 +61,32 @@ fun DetailScreen(
     LaunchedEffect(movie.id, reload) {
         loading = true
         error = null
-        runCatching { ArchiveApi.detail(movie.id) }
-            .onSuccess { detail = it }
-            .onFailure { error = it.message ?: "Network error" }
-        runCatching { ArchiveApi.home() }
-            .onSuccess { list -> related = list.filter { it.id != movie.id }.take(6) }
+        if (movie.provider == Provider.MovieBox) {
+            runCatching {
+                val client = SharedMovieBoxClient
+                val raw = client.detail(movie.id)
+                val resourceId = Regex("\"resourceId\"\\s*:\\s*\"?(-?\\d+)")
+                    .find(raw)?.groupValues?.get(1)
+                val streams = if (resourceId != null) client.playStreams(movie.id, resourceId) else emptyList()
+                val description = Regex("\"description\"\\s*:\\s*\"([^\"]*)\"")
+                    .find(raw)?.groupValues?.get(1)
+                    ?.replace("\\u0026", "&")
+                    ?.replace("&#x20;", " ")
+                    ?: ""
+                MovieDetail(
+                    movie = movie,
+                    description = description,
+                    streamUrl = streams.firstOrNull()?.url,
+                    sizeHint = streams.firstOrNull()?.resolutions,
+                )
+            }.onSuccess { detail = it }.onFailure { error = it.message ?: "Network error" }
+        } else {
+            runCatching { ArchiveApi.detail(movie.id) }
+                .onSuccess { detail = it }
+                .onFailure { error = it.message ?: "Network error" }
+            runCatching { ArchiveApi.home() }
+                .onSuccess { list -> related = list.filter { it.id != movie.id }.take(6) }
+        }
         loading = false
     }
 

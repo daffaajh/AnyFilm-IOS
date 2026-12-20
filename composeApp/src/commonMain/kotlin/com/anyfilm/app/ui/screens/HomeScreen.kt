@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import com.anyfilm.app.data.ArchiveApi
 import com.anyfilm.app.data.Movie
 import com.anyfilm.app.data.TrendingTopics
+import com.anyfilm.app.data.provider.SharedMovieBoxClient
 import com.anyfilm.app.theme.CanvasDark
 import com.anyfilm.app.theme.Spacing
 import com.anyfilm.app.ui.components.BreakingBand
@@ -40,6 +41,7 @@ fun HomeScreen(
     modifier: Modifier = Modifier,
 ) {
     var movies by remember { mutableStateOf<List<Movie>>(emptyList()) }
+    var movieBox by remember { mutableStateOf<List<Movie>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
@@ -50,6 +52,8 @@ fun HomeScreen(
         runCatching { ArchiveApi.home() }
             .onSuccess { movies = it }
             .onFailure { error = it.message ?: "Network error" }
+        runCatching { SharedMovieBoxClient.trendingMovies() }
+            .onSuccess { movieBox = it }
         loading = false
     }
 
@@ -89,6 +93,22 @@ fun HomeScreen(
                                 posterUrl = item.posterUrl,
                                 onClick = { onOpen(item) },
                             )
+                        }
+                    }
+
+                    if (movieBox.isNotEmpty()) {
+                        Spacer(Modifier.height(Spacing.xxl))
+                        SectionEyebrow("MovieBox")
+                        Spacer(Modifier.height(Spacing.lg))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
+                            items(movieBox) { item ->
+                                PosterCard(
+                                    title = item.title,
+                                    meta = item.year ?: "",
+                                    posterUrl = item.posterUrl,
+                                    onClick = { onOpen(item) },
+                                )
+                            }
                         }
                     }
 
