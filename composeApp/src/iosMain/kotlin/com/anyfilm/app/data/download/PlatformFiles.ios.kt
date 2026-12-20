@@ -7,16 +7,15 @@ import kotlinx.cinterop.usePinned
 import platform.Foundation.NSDocumentDirectory
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSSearchPathForDirectoriesInDomains
-import platform.Foundation.NSString
-import platform.Foundation.NSUTF8StringEncoding
 import platform.Foundation.NSUserDomainMask
 import platform.Foundation.NSTemporaryDirectory
-import platform.Foundation.writeToFile
 import platform.posix.O_CREAT
+import platform.posix.O_RDONLY
 import platform.posix.O_TRUNC
 import platform.posix.O_WRONLY
 import platform.posix.close
 import platform.posix.open
+import platform.posix.read
 import platform.posix.write
 
 @OptIn(ExperimentalForeignApi::class)
@@ -28,14 +27,30 @@ actual object PlatformFiles {
 
     private fun path(name: String): String = documentsDir() + "/" + name
 
-    actual fun readText(name: String): String? = runCatching {
-        NSString.stringWithContentsOfFile(path(name), encoding = NSUTF8StringEncoding, error = null) as? String
-    }.getOrNull()
+    actual fun readText(name: String): String? {
+        val fd = open(path(name), O_RDONLY)
+        if (fd < 0) return null
+        return try {
+            val sb = StringBuilder()
+            val buffer = ByteArray(64 * 1024)
+            buffer.usePinned { pinned ->
+                while (true) {
+                    val n = read(fd, pinned.addressOf(0), buffer.size.convert())
+                    if (n <= 0) break
+                    sb.append(buffer.decodeToString(0, n.toInt()))
+                }
+            }
+            sb.toString()
+        } finally {
+            close(fd)
+        }
+    }
 
     actual fun writeText(name: String, text: String) {
-        runCatching {
-            (text as NSString).writeToFile(path(name), atomically = true, encoding = NSUTF8StringEncoding, error = null)
-        }
+        val sink = FileSink(path(name))
+        val bytes = text.encodeToByteArray()
+        sink.write(bytes, 0, bytes.size)
+        sink.close()
     }
 
     actual fun delete(name: String): Boolean =
