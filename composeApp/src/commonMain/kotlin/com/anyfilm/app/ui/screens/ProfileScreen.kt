@@ -46,7 +46,7 @@ fun ProfileScreen(modifier: Modifier = Modifier) {
         SettingRow("DNS", "Cloudflare · DoH")
         SettingRow("Region", "Indonesia (ID)")
         SettingRow("Minimum iOS", "15.0")
-        SettingRow("Version", "1.0 · M1")
+        SettingRow("Version", "1.0 · M2")
         SettingRow("Made with", "Compose Multiplatform")
 
         Column(Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.xl)) {

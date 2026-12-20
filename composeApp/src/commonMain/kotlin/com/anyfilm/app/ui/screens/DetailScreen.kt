@@ -96,6 +96,11 @@ fun DetailScreen(
                     client.resourceMirrors(activeSubjectId).firstOrNull()?.playUrl
                 } else null
                 mirrorUrl = mirror
+                playError = if (playStreams.isEmpty() && mirror == null) {
+                    "Tidak ada stream untuk pilihan ini. Coba server atau audio lain."
+                } else {
+                    null
+                }
                 MovieDetail(
                     movie = movie,
                     description = ex.description,

@@ -55,7 +55,7 @@ Target iOS **hanya** dideklarasikan saat host macOS, jadi compile iOS terjadi di
 - Serial: chip episode dari `seNum`/`totalEpisode`, `playStreams(se, ep)`
 - DoH resolver + CONNECT proxy (referensi JVM teruji; actual iOS POSIX) dan wiring ke Darwin `connectionProxyDictionary`
 - Download & offline: streaming download dengan progress, library offline (Downloads tab), play file lokal
-- **Subtitle & dubbing picker**: chip Audio (dub) dan Server (resourceDetector) di Detail; picker subtitle + ganti dub + overlay subtitle di Player; caption dari play-info, `get-ext-captions`, `get-stream-captions`
+- **Subtitle & dubbing picker**: chip Audio (dub) dan Server (resourceDetector) di Detail; picker subtitle + ganti dub + overlay subtitle di Player (overlay tampil di mode embedded; saat fullscreen AVKit yang menutupinya); caption dari play-info, `get-ext-captions`, `get-stream-captions`
 - **Download background**: assertion `beginBackgroundTask` selama transfer + staging file `.part` (lihat batasan di bawah)
 - **Quality switch**: chip kualitas dari stream list, posisi playback dipertahankan saat ganti kualitas
 - **Notifikasi iOS (best effort)**: permission + notifikasi lokal saat download selesai; tombol test di Profile
