@@ -123,13 +123,19 @@ jobs:
           APP=$(find build/Sim/Build/Products/Debug-iphonesimulator -maxdepth 1 -name 'AnyFilm.app' | head -1)
           echo "App bundle: $APP"
           xcrun simctl install "$DEVICE" "$APP"
-          xcrun simctl launch "$DEVICE" com.anyfilm.app
-          sleep 15
+          xcrun simctl launch --terminate-running-process --console "$DEVICE" com.anyfilm.app > app.log 2>&1 &
+          LAUNCH_PID=$!
+          sleep 20
           if xcrun simctl spawn "$DEVICE" launchctl list | grep -q com.anyfilm.app; then
             echo "SMOKE TEST PASSED: app is running"
+            kill "$LAUNCH_PID" 2>/dev/null || true
           else
             echo "SMOKE TEST FAILED: app is not running (crashed?)"
+            echo "--- app console log ---"
+            cat app.log || true
+            echo "--- system log (AnyFilm) ---"
+            xcrun simctl spawn "$DEVICE" log show --last 2m --predicate 'process == "AnyFilm"' --style compact | tail -120 || true
             CRASH=$(ls -t ~/Library/Logs/DiagnosticReports/AnyFilm-*.ips 2>/dev/null | head -1)
-            if [ -n "$CRASH" ]; then echo "--- crash report: $CRASH ---"; head -c 8000 "$CRASH"; fi
+            if [ -n "$CRASH" ]; then echo "--- crash report: $CRASH ---"; head -c 12000 "$CRASH"; fi
             exit 1
           fi
