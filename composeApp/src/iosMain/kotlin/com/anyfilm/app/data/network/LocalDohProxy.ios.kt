@@ -32,13 +32,24 @@ import platform.posix.accept
 import platform.posix.bind
 import platform.posix.close
 import platform.posix.connect
-import platform.posix.htons
-import platform.posix.inet_addr
 import platform.posix.listen
 import platform.posix.read
 import platform.posix.sockaddr_in
 import platform.posix.socket
 import platform.posix.write
+
+/** Byte-swap for the 16-bit network fields (htons/ntohs are not exposed by cinterop). */
+private fun swap16(value: UShort): UShort {
+    val v = value.toInt()
+    return (((v and 0xFF) shl 8) or ((v shr 8) and 0xFF)).toUShort()
+}
+
+/** Dotted-quad to in_addr.s_addr (network byte order stored in a little-endian UInt). */
+private fun ipv4ToAddr(ip: String): UInt {
+    val parts = ip.split(".").mapNotNull { it.toUIntOrNull() }
+    if (parts.size != 4) return 0u
+    return parts[0] or (parts[1] shl 8) or (parts[2] shl 16) or (parts[3] shl 24)
+}
 
 /**
  * iOS implementation of the local CONNECT proxy that resolves upstream hosts
@@ -65,8 +76,8 @@ class LocalDohProxy(private val provider: DohProvider = DohProvider.Cloudflare) 
         memScoped {
             val addr = alloc<sockaddr_in>()
             addr.sin_family = AF_INET.convert()
-            addr.sin_port = htons(0u.toUShort())
-            addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+            addr.sin_port = swap16(0u)
+            addr.sin_addr.s_addr = ipv4ToAddr("127.0.0.1")
 
             if (bind(fd, addr.ptr.reinterpret(), sizeOf<sockaddr_in>().convert()) < 0) {
                 close(fd)
@@ -77,7 +88,7 @@ class LocalDohProxy(private val provider: DohProvider = DohProvider.Cloudflare) 
             val len = alloc<UIntVar>()
             len.value = sizeOf<sockaddr_in>().convert()
             if (platform.posix.getsockname(fd, addr.ptr.reinterpret(), len.ptr) == 0) {
-                serverPort = platform.posix.ntohs(addr.sin_port).toInt()
+                serverPort = swap16(addr.sin_port).toInt()
             }
         }
 
@@ -136,8 +147,8 @@ class LocalDohProxy(private val provider: DohProvider = DohProvider.Cloudflare) 
         if (fd < 0) return -1
         val addr = alloc<sockaddr_in>()
         addr.sin_family = AF_INET.convert()
-        addr.sin_port = htons(port.toUShort())
-        addr.sin_addr.s_addr = inet_addr(ip)
+        addr.sin_port = swap16(port.toUShort())
+        addr.sin_addr.s_addr = ipv4ToAddr(ip)
         if (connect(fd, addr.ptr.reinterpret(), sizeOf<sockaddr_in>().convert()) < 0) {
             close(fd)
             return -1
@@ -151,12 +162,8 @@ class LocalDohProxy(private val provider: DohProvider = DohProvider.Cloudflare) 
             while (true) {
                 val n = read(from, buf, 8192.convert())
                 if (n <= 0) break
-                var off = 0
-                while (off < n.toInt()) {
-                    val w = write(to, buf + off, (n.toInt() - off).convert())
-                    if (w <= 0) return@withContext
-                    off += w.toInt()
-                }
+                val bytes = ByteArray(n.toInt()) { i -> buf[i] }
+                writeAll(to, bytes)
             }
         }
     }
