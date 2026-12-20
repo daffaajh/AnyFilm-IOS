@@ -40,6 +40,7 @@ class MovieBoxClient(private val region: String = "ID") {
         const val TRENDING_ENDPOINT = "/wefeed-mobile-bff/subject-api/trending/v2"
         const val DETAIL_ENDPOINT = "/wefeed-mobile-bff/subject-api/get"
         const val PLAY_INFO_ENDPOINT = "/wefeed-mobile-bff/subject-api/play-info/v2"
+        const val RESOURCE_ENDPOINT = "/wefeed-mobile-bff/subject-api/resource/v2"
 
         val HOSTS = listOf(
             "https://apig.inmoviebox.com",
@@ -313,6 +314,31 @@ class MovieBoxClient(private val region: String = "ID") {
         resourceId: String,
         quality: String = "1080p",
     ): List<PlayStream> = parsePlayStreams(playInfo(subjectId, resourceId, quality = quality))
+
+    /** Mirror fallback when play-info has no stream (same flow as the Android client). */
+    var lastResourceRaw: String = ""
+        private set
+
+    suspend fun resourceMirrors(subjectId: String, se: Int = 0, ep: Int = 0): List<ResourceItem> {
+        val params = mutableMapOf(
+            "subjectId" to subjectId,
+            "page" to "1",
+            "perPage" to "20",
+            "all" to "0",
+            "startPosition" to "1",
+            "endPosition" to "1",
+            "pagerMode" to "2",
+            "resolution" to "0",
+            "isVip" to "true",
+        )
+        if (se > 0 || ep > 0) {
+            params["se"] = se.toString()
+            params["epFrom"] = ep.toString()
+            params["epTo"] = ep.toString()
+        }
+        lastResourceRaw = getJson(RESOURCE_ENDPOINT, params)
+        return parseResourceMirrors(lastResourceRaw)
+    }
 }
 
 /** Shared instance so the visitor token is reused across screens. */

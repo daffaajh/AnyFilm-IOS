@@ -68,6 +68,9 @@ fun DetailScreen(
                 val resourceId = Regex("\"resourceId\"\\s*:\\s*\"?(-?\\d+)")
                     .find(raw)?.groupValues?.get(1)
                 val streams = if (resourceId != null) client.playStreams(movie.id, resourceId) else emptyList()
+                val mirror = if (streams.isEmpty()) {
+                    client.resourceMirrors(movie.id).firstOrNull()?.playUrl
+                } else null
                 val description = Regex("\"description\"\\s*:\\s*\"([^\"]*)\"")
                     .find(raw)?.groupValues?.get(1)
                     ?.replace("\\u0026", "&")
@@ -76,7 +79,7 @@ fun DetailScreen(
                 MovieDetail(
                     movie = movie,
                     description = description,
-                    streamUrl = streams.firstOrNull()?.url,
+                    streamUrl = streams.firstOrNull()?.url ?: mirror,
                     sizeHint = streams.firstOrNull()?.resolutions,
                 )
             }.onSuccess { detail = it }.onFailure { error = it.message ?: "Network error" }

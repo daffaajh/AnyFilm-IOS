@@ -92,3 +92,30 @@ fun parsePlayStreams(raw: String): List<PlayStream> = try {
 } catch (_: Exception) {
     emptyList()
 }
+
+@Serializable
+data class ResourceResponse(
+    val code: Int = -1,
+    val data: ResourceData? = null,
+)
+
+@Serializable
+data class ResourceData(
+    val list: List<ResourceItem> = emptyList(),
+)
+
+@Serializable
+data class ResourceItem(
+    val resourceLink: String = "",
+    val downloadUrl: String = "",
+    val url: String = "",
+    val signCookie: String = "",
+) {
+    val playUrl: String get() = resourceLink.ifEmpty { downloadUrl }.ifEmpty { url }
+}
+
+fun parseResourceMirrors(raw: String): List<ResourceItem> = try {
+    json.decodeFromString<ResourceResponse>(raw).data?.list?.filter { it.playUrl.isNotEmpty() } ?: emptyList()
+} catch (_: Exception) {
+    emptyList()
+}

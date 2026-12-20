@@ -55,6 +55,7 @@ class MovieBoxClientTest {
         assertTrue(results.isNotEmpty(), "expected search results for matrix")
 
         var tested = 0
+        var mirrorFound = 0
         for (movie in results.take(8)) {
             val detail = client.detail(movie.id)
             val resourceId = Regex("\"resourceId\"\\s*:\\s*\"?(-?\\d+)").find(detail)?.groupValues?.get(1) ?: continue
@@ -72,8 +73,17 @@ class MovieBoxClientTest {
             streams.forEach {
                 println("STREAM ${it.format} ${it.resolutions} codec=${it.codecName} dur=${it.duration} url=${it.url}")
             }
+            if (streams.isEmpty()) {
+                val mirrors = client.resourceMirrors(movie.id)
+                if (mirrors.isEmpty()) println("RESOURCE RAW: ${client.lastResourceRaw.take(700)}")
+                mirrors.take(3).forEach {
+                    println("MIRROR url=${it.playUrl}")
+                }
+                if (mirrors.isNotEmpty()) mirrorFound++
+            }
             if (tested >= 2) break
         }
         assertTrue(tested > 0, "expected at least one item with resources")
+        assertTrue(mirrorFound > 0, "expected the resource/v2 fallback to yield at least one mirror")
     }
 }
