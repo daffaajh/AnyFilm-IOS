@@ -18,7 +18,10 @@ data class Movie(
     val title: String,
     val year: String?,
     val posterUrl: String,
+    val provider: Provider = Provider.Archive,
 )
+
+enum class Provider { Archive, MovieBox }
 
 data class MovieDetail(
     val movie: Movie,

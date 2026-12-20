@@ -1,5 +1,6 @@
 package com.anyfilm.app.data.provider
 
+import com.anyfilm.app.data.Movie
 import com.anyfilm.app.util.hmacMd5
 import com.anyfilm.app.util.md5Hex
 import io.ktor.client.HttpClient
@@ -156,7 +157,9 @@ class MovieBoxClient(private val region: String = "ID") {
         val bodyLength = if (bodyBytes.isEmpty()) "" else bodyBytes.size.toString()
         val bodyHash = if (bodyBytes.isEmpty()) "" else md5Hex(bodyBytes.take(102400).toByteArray())
         val accept = "application/json"
-        val contentTypeValue = "application/json;charset=UTF-8"
+        val contentTypeObj = ContentType.parse("application/json;charset=UTF-8")
+        // Sign the exact wire value so the server's canonical string matches ours.
+        val contentTypeValue = contentTypeObj.toString()
         val userAgent = "com.community.oneroom/$VERSION_CODE (Linux; U; Android 14; en_US; SM-S911B; Build/TP1A.220624.014; Cronet/135.0.7012.3)"
 
         var lastCode = 0
@@ -220,7 +223,7 @@ class MovieBoxClient(private val region: String = "ID") {
                 if (method == "POST") {
                     http.post(url) {
                         headers.forEach { (k, v) -> if (k != "Content-Type") header(k, v) }
-                        setBody(ByteArrayContent(body.encodeToByteArray(), ContentType.parse(contentTypeValue)))
+                        setBody(ByteArrayContent(body.encodeToByteArray(), contentTypeObj))
                     }
                 } else {
                     http.get(url) {
@@ -275,5 +278,9 @@ class MovieBoxClient(private val region: String = "ID") {
         postJson(TRENDING_ENDPOINT, "{}")
 
     suspend fun search(keyword: String, page: Int = 1): String =
-        postJson(SEARCH_ENDPOINT, "{\"keyword\":\"$keyword\",\"page\":$page,\"perPage\":20}")
+        postJson(SEARCH_ENDPOINT, "{\"keyword\":\"$keyword\",\"page\":$page,\"pageSize\":20}")
+
+    suspend fun trendingMovies(): List<Movie> = parseMovieBoxPage(trending())
+
+    suspend fun searchMovies(keyword: String): List<Movie> = parseMovieBoxPage(search(keyword))
 }
