@@ -38,8 +38,8 @@ fun ProfileScreen(modifier: Modifier = Modifier) {
             Spacer(Modifier.height(Spacing.xl))
         }
         HorizontalDivider(color = HairlineDark)
-        SettingRow("Provider", "Internet Archive")
-        SettingRow("MovieBox", "In progress")
+        SettingRow("Provider", "Internet Archive · MovieBox")
+        SettingRow("DNS", "Cloudflare · DoH")
         SettingRow("Region", "Indonesia (ID)")
         SettingRow("Minimum iOS", "15.0")
         SettingRow("Version", "1.0 · M1")
