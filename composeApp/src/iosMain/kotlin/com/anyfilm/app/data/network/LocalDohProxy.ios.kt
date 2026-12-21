@@ -15,6 +15,7 @@ import kotlinx.cinterop.sizeOf
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -34,9 +35,19 @@ import platform.posix.close
 import platform.posix.connect
 import platform.posix.listen
 import platform.posix.read
+import platform.posix.shutdown
 import platform.posix.sockaddr_in
 import platform.posix.socket
 import platform.posix.write
+
+/** Maximum number of proxy log lines kept; older lines are dropped (ring buffer). */
+private const val MAX_LOG_LINES = 200
+
+/**
+ * SHUT_RDWR from <sys/socket.h> (Darwin: SHUT_RD = 0, SHUT_WR = 1, SHUT_RDWR = 2).
+ * Spelled out because cinterop does not guarantee the macro is exposed as a Kotlin constant.
+ */
+private const val SHUT_RDWR_FLAG = 2
 
 /** Byte-swap for the 16-bit network fields (htons/ntohs are not exposed by cinterop). */
 private fun swap16(value: UShort): UShort {
@@ -62,11 +73,16 @@ class LocalDohProxy(private val provider: DohProvider = DohProvider.Cloudflare) 
     private var scope: CoroutineScope? = null
     private var serverPort: Int = -1
     private val logMutex = Mutex()
-    private val logLines = mutableListOf<String>()
+    private val logLines = ArrayDeque<String>()
 
     val port: Int get() = serverPort
 
     suspend fun log(): String = logMutex.withLock { logLines.joinToString("\n") }
+
+    private suspend fun appendLog(line: String) = logMutex.withLock {
+        if (logLines.size >= MAX_LOG_LINES) logLines.removeFirst()
+        logLines.addLast(line)
+    }
 
     fun start() {
         if (serverFd >= 0) return
@@ -148,7 +164,14 @@ class LocalDohProxy(private val provider: DohProvider = DohProvider.Cloudflare) 
         val addr = alloc<sockaddr_in>()
         addr.sin_family = AF_INET.convert()
         addr.sin_port = swap16(port.toUShort())
-        addr.sin_addr.s_addr = ipv4ToAddr(ip)
+        val address = ipv4ToAddr(ip)
+        // ipv4ToAddr() returns 0 for anything that is not a dotted quad, and
+        // connect() to 0.0.0.0 is treated as "this host" on many systems.
+        if (address == 0u) {
+            close(fd)
+            return -1
+        }
+        addr.sin_addr.s_addr = address
         if (connect(fd, addr.ptr.reinterpret(), sizeOf<sockaddr_in>().convert()) < 0) {
             close(fd)
             return -1
@@ -168,7 +191,9 @@ class LocalDohProxy(private val provider: DohProvider = DohProvider.Cloudflare) 
             }
         } finally {
             // Half-close: unblock the sibling direction instead of leaking fds/threads.
-            runCatching { close(alsoClose) }
+            // shutdown() (not close()) is used on purpose: handle() owns the single
+            // close() for both fds, so there is no double-close race.
+            runCatching { shutdown(alsoClose, SHUT_RDWR_FLAG) }
         }
     }
 
@@ -187,8 +212,15 @@ class LocalDohProxy(private val provider: DohProvider = DohProvider.Cloudflare) 
             val host = authority.substringBefore(':')
             val port = authority.substringAfter(':', "443").toIntOrNull() ?: 443
 
-            val ip = DohResolver.resolve(host, provider) ?: host
-            logMutex.withLock { logLines.add("CONNECT $host:$port -> $ip") }
+            val ip = DohResolver.resolve(host, provider)
+            if (ip == null) {
+                // Fail closed: never fall back to the raw hostname, which
+                // ipv4ToAddr() would turn into 0.0.0.0 / this host.
+                appendLog("CONNECT $host:$port -> DoH failed")
+                writeAll(clientFd, "HTTP/1.1 502 Bad Gateway\r\n\r\n".encodeToByteArray())
+                return
+            }
+            appendLog("CONNECT $host:$port -> $ip")
 
             upstream = connectTo(ip, port)
             if (upstream < 0) {
@@ -201,6 +233,9 @@ class LocalDohProxy(private val provider: DohProvider = DohProvider.Cloudflare) 
             val up = scope?.launch { pipe(clientFd, upstream, alsoClose = upstream) }
             val down = scope?.launch { pipe(upstream, clientFd, alsoClose = clientFd) }
             listOfNotNull(up, down).joinAll()
+        } catch (cancel: CancellationException) {
+            // Propagate cancellation; only real tunnel errors are swallowed below.
+            throw cancel
         } catch (_: Exception) {
             // tunnel closed
         } finally {

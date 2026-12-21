@@ -77,6 +77,8 @@ Target iOS **hanya** dideklarasikan saat host macOS, jadi compile iOS terjadi di
 ### MovieBox
 - Semua request ditandatangani: `x-tr-signature = "<timestamp>|<2>|<base64(HMAC-MD5(key, canonical))>"`
 - **Gotcha besar**: sign **Content-Type persis seperti yang dikirim** (Ktor menormalisasi `;charset=` → `; charset=`) — ini penyebab 407 yang lama.
+- Visitor token dipersist di `NSUserDefaults` (`AppStorage`), `exp` JWT dicek, bootstrap dilindungi `Mutex`, dan 401/441 memicu login ulang + retry sekali. `deviceId`/`gaid` juga persisten.
+- Payload search/trending bisa `data.items`, `data.list`, `data.subjects`, atau `data` berupa array — `parseMovieBoxPage` menerima semuanya. `data.languages[type=resource]` ikut menjadi `resourceDetectors`.
 - `htons`/`inet_addr` tidak ada di cinterop iOS → helper sendiri (`swap16`, `ipv4ToAddr`) di `LocalDohProxy.ios.kt`
 - Endpoint yang terbukti jalan: trending `POST /wefeed-mobile-bff/subject-api/trending/v2 {}`, search `POST /subject-api/search {keyword,page,pageSize}`, detail `GET /subject-api/get?subjectId=`, stream `GET /subject-api/play-info/v2` (params subjectId, se, ep, quality, resourceId, tabId=2, categoryType=all), mirror `GET /subject-api/resource/v2` (isVip=true, se/epFrom/epTo)
 - `play-info/v2` sering kosong untuk film → fallback `resource/v2` (sudah diimplementasikan)
@@ -107,6 +109,7 @@ Target iOS **hanya** dideklarasikan saat host macOS, jadi compile iOS terjadi di
 - `Info.plist` wajib punya `CADisableMinimumFrameDurationOnPhone = true` (kalau tidak, Compose crash saat launch)
 - `connectionProxyDictionary` bertipe Kotlin `Map` (bridged cinterop)
 - `Dispatchers.IO` di native perlu `import kotlinx.coroutines.IO`
+- DoH fail-closed: kalau resolve gagal, proxy membalas `502` (jangan pernah connect ke `0.0.0.0`). Cache resolver pakai `Mutex` + TTL 5 menit + batas 256 entri.
 - **`AVPlayerViewController` ada di `platform.AVKit`, bukan AVFoundation.**
 - **`NSObject` ada di `platform.darwin`, bukan Foundation.**
 - Pemakaian `CValue` (CMTime, CGRect, dll.) butuh opt-in: `@file:OptIn(ExperimentalForeignApi::class)`.

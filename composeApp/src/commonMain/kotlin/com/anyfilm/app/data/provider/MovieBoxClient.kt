@@ -1,5 +1,6 @@
 package com.anyfilm.app.data.provider
 
+import com.anyfilm.app.data.AppStorage
 import com.anyfilm.app.data.Movie
 import com.anyfilm.app.data.network.createHttpClient
 import com.anyfilm.app.util.hmacMd5
@@ -16,6 +17,11 @@ import io.ktor.http.ContentType
 import io.ktor.http.content.ByteArrayContent
 import io.ktor.http.encodeURLParameter
 import io.ktor.http.contentType
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.random.Random
@@ -57,19 +63,25 @@ class MovieBoxClient(private val region: String = "ID") {
             "https://api6sg.aoneroom.com",
             "https://api.inmoviebox.com",
         )
-        val RETRY_CODES = setOf(403, 404, 406, 407, 429, 500, 502, 503, 504)
+        // 404 is not retried on the mobile BFF (the Android client only retries it for TV).
+        val RETRY_CODES = setOf(403, 406, 407, 429, 500, 502, 503, 504)
     }
 
     private val http = createHttpClient()
 
-    private var token: String? = null
+    private val tokenKey = "moviebox_token_$region"
+    private val tokenMutex = Mutex()
+    private var token: String? = AppStorage.getString(tokenKey)
+    private var tokenExpiry: Long = jwtExpiry(token) ?: 0L
     private var hostIndex = 0
 
     /** Last request diagnostic (canonical string + what was actually sent). */
     var lastDebug: String = ""
         private set
-    private val deviceId: String = randomHex(32)
-    private val gaid: String = randomHex(32)
+    private val deviceId: String = AppStorage.getString("mb_device_id")
+        ?: randomHex(32).also { AppStorage.putString("mb_device_id", it) }
+    private val gaid: String = AppStorage.getString("mb_gaid")
+        ?: randomHex(32).also { AppStorage.putString("mb_gaid", it) }
 
     private fun randomHex(length: Int): String {
         val chars = "0123456789abcdef"
@@ -239,6 +251,8 @@ class MovieBoxClient(private val region: String = "ID") {
                         headers.forEach { (k, v) -> header(k, v) }
                     }
                 }
+            } catch (c: CancellationException) {
+                throw c
             } catch (e: Exception) {
                 lastCode = 0
                 lastBody = e.message ?: "network error"
@@ -263,31 +277,72 @@ class MovieBoxClient(private val region: String = "ID") {
         return lastCode to lastBody
     }
 
-    private suspend fun ensureToken(): String? {
-        token?.let { return it }
+    /**
+     * Visitor token with expiry check and persistence. A mutex prevents parallel
+     * screens from bootstrapping (and overwriting) the token at the same time.
+     */
+    private suspend fun ensureToken(force: Boolean = false): String? = tokenMutex.withLock {
+        val current = token
+        val stillValid = !current.isNullOrEmpty() &&
+            (tokenExpiry == 0L || now() < tokenExpiry - 60_000L)
+        if (!force && stillValid) return@withLock current
+
+        token = null
+        tokenExpiry = 0L
         val payload = "{\"device_id\":\"$deviceId\",\"deviceId\":\"$deviceId\"}"
         val (_, body) = rawRequest("POST", LOGIN_ENDPOINT, emptyMap(), payload, withToken = false)
-        token = Regex("\"token\"\\s*:\\s*\"([^\"]+)\"").find(body)?.groupValues?.get(1)
-        return token
+        val fresh = Regex("\"token\"\\s*:\\s*\"([^\"]+)\"").find(body)?.groupValues?.get(1)
+        if (!fresh.isNullOrEmpty()) {
+            token = fresh
+            tokenExpiry = jwtExpiry(fresh) ?: 0L
+            AppStorage.putString(tokenKey, fresh)
+        }
+        fresh
     }
 
-    suspend fun getJson(endpoint: String, query: Map<String, String> = emptyMap()): String {
+    /** Runs a signed request and recovers once from an expired/invalid token. */
+    private suspend fun authorized(
+        method: String,
+        endpoint: String,
+        query: Map<String, String> = emptyMap(),
+        body: String = "",
+    ): Pair<Int, String> {
         ensureToken()
-        val (code, body) = rawRequest("GET", endpoint, query, "", withToken = true)
-        return if (code in 200..299) body else "{\"error\":\"$code\",\"body\":${body.replace("\"", "'")}}"
+        var result = rawRequest(method, endpoint, query, body, withToken = true)
+        if (result.first == 401 || result.first == 441) {
+            ensureToken(force = true)
+            result = rawRequest(method, endpoint, query, body, withToken = true)
+        }
+        return result
+    }
+
+    private fun errorJson(code: Int, body: String): String = buildJsonObject {
+        put("error", code.toString())
+        put("body", body.take(800))
+    }.toString()
+
+    suspend fun getJson(endpoint: String, query: Map<String, String> = emptyMap()): String {
+        val (code, body) = authorized("GET", endpoint, query)
+        return if (code in 200..299) body else errorJson(code, body)
     }
 
     private suspend fun postJson(endpoint: String, payload: String): String {
-        ensureToken()
-        val (code, body) = rawRequest("POST", endpoint, emptyMap(), payload, withToken = true)
-        return if (code in 200..299) body else "{\"error\":\"$code\",\"body\":${body.replace("\"", "'")}}"
+        val (code, body) = authorized("POST", endpoint, body = payload)
+        return if (code in 200..299) body else errorJson(code, body)
     }
 
     suspend fun trending(): String =
         postJson(TRENDING_ENDPOINT, "{}")
 
     suspend fun search(keyword: String, page: Int = 1): String =
-        postJson(SEARCH_ENDPOINT, "{\"keyword\":\"$keyword\",\"page\":$page,\"pageSize\":20}")
+        postJson(
+            SEARCH_ENDPOINT,
+            buildJsonObject {
+                put("keyword", keyword)
+                put("page", page)
+                put("pageSize", 20)
+            }.toString(),
+        )
 
     suspend fun trendingMovies(): List<Movie> = parseMovieBoxPage(trending())
 
@@ -314,15 +369,16 @@ class MovieBoxClient(private val region: String = "ID") {
         quality: String = "720p",
     ): String = getJson(
         PLAY_INFO_ENDPOINT,
-        mapOf(
-            "subjectId" to subjectId,
-            "se" to se.toString(),
-            "ep" to ep.toString(),
-            "quality" to quality,
-            "resourceId" to resourceId,
-            "tabId" to "2",
-            "categoryType" to "all",
-        ),
+        buildMap {
+            put("subjectId", subjectId)
+            put("quality", quality)
+            put("resourceId", resourceId)
+            put("tabId", "2")
+            put("categoryType", "all")
+            // Movies have no seasons: callers pass 0 and the params are omitted.
+            if (se > 0) put("se", se.toString())
+            if (ep > 0) put("ep", ep.toString())
+        },
     )
 
     suspend fun playStreams(
@@ -409,3 +465,18 @@ class MovieBoxClient(private val region: String = "ID") {
 
 /** Shared instance so the visitor token is reused across screens. */
 val SharedMovieBoxClient: MovieBoxClient by lazy { MovieBoxClient(region = "ID") }
+
+/** `exp` (ms) from a JWT payload, or null when the token is opaque/malformed. */
+@OptIn(ExperimentalEncodingApi::class)
+private fun jwtExpiry(token: String?): Long? {
+    if (token.isNullOrBlank()) return null
+    val payload = token.split('.').getOrNull(1) ?: return null
+    val padded = payload + "=".repeat((4 - payload.length % 4) % 4)
+    val decoded = runCatching { Base64.UrlSafe.decode(padded) }.getOrNull() ?: return null
+    val exp = Regex("\"exp\"\\s*:\\s*(\\d+)")
+        .find(decoded.decodeToString())
+        ?.groupValues
+        ?.get(1)
+        ?.toLongOrNull()
+    return exp?.times(1000)
+}

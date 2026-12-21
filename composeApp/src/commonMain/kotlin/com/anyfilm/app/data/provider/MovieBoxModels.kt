@@ -12,20 +12,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 
 @Serializable
-data class MovieBoxPage(
-    val code: Int = -1,
-    val message: String? = null,
-    val data: MovieBoxData? = null,
-)
-
-@Serializable
-data class MovieBoxData(
-    // Items come in two shapes: trending wraps the subject ({"subject": {...}}),
-    // search returns the subject fields flat. Keep raw elements and normalize.
-    val items: List<JsonElement> = emptyList(),
-)
-
-@Serializable
 data class MovieBoxSubject(
     val subjectId: String = "",
     @SerialName("id") val id: String = "",
@@ -94,11 +80,21 @@ fun MovieBoxSubject.toMovie(): Movie? {
     )
 }
 
-fun parseMovieBoxPage(raw: String): List<Movie> = try {
-    val page = json.decodeFromString<MovieBoxPage>(raw)
-    page.data?.items?.mapNotNull { parseMovieBoxSubject(it)?.toMovie() } ?: emptyList()
-} catch (_: Exception) {
-    emptyList()
+/**
+ * Parses search/trending payloads. The BFF has used `data.items`, `data.list`,
+ * `data.subjects` and a bare `data` array across versions, so all shapes are accepted.
+ */
+fun parseMovieBoxPage(raw: String): List<Movie> {
+    val root = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return emptyList()
+    val data = root["data"]
+    val elements: List<JsonElement> = when (data) {
+        is JsonArray -> data
+        is JsonObject -> listOf("items", "list", "subjects")
+            .mapNotNull { key -> data[key] as? JsonArray }
+            .flatten()
+        else -> emptyList()
+    }
+    return elements.mapNotNull { parseMovieBoxSubject(it)?.toMovie() }
 }
 
 /** One row of the MovieBox home feed (`tab-operating`). */
@@ -284,10 +280,14 @@ data class MovieBoxDetailExtras(
     val coverUrl: String = "",
     val resourceId: String? = null,
     val seNum: Int = 0,
+    val subjectType: Int = 0,
     val dubs: List<MovieBoxDub> = emptyList(),
     val resources: List<MovieBoxResource> = emptyList(),
     val subtitles: List<MovieBoxSubtitle> = emptyList(),
-)
+) {
+    /** subjectType 2 is a series; everything else is treated as a film. */
+    val isTvShow: Boolean get() = subjectType == 2
+}
 
 private fun JsonObject.text(key: String): String? {
     val value = this[key] as? JsonPrimitive ?: return null
@@ -328,7 +328,7 @@ fun parseDetailExtras(raw: String, fallbackSubjectId: String = ""): MovieBoxDeta
         )
     }
 
-    val resources = data.items("resourceDetectors").mapNotNull { element ->
+    val detectorResources = data.items("resourceDetectors").mapNotNull { element ->
         val obj = element as? JsonObject ?: return@mapNotNull null
         val id = obj.text("resourceId") ?: return@mapNotNull null
         MovieBoxResource(
@@ -337,6 +337,18 @@ fun parseDetailExtras(raw: String, fallbackSubjectId: String = ""): MovieBoxDeta
             totalEpisode = obj.number("totalEpisode") ?: 0,
         )
     }
+    // The BFF sometimes only advertises resources through data.languages.
+    val languageResources = data.items("languages").mapNotNull { element ->
+        val obj = element as? JsonObject ?: return@mapNotNull null
+        if (!(obj.text("type") ?: "").equals("resource", ignoreCase = true)) return@mapNotNull null
+        val id = obj.text("subjectId") ?: obj.text("id") ?: return@mapNotNull null
+        MovieBoxResource(
+            resourceId = id,
+            name = obj.text("name") ?: "Resource",
+            totalEpisode = obj.number("totalEpisode") ?: 0,
+        )
+    }
+    val resources = (detectorResources + languageResources).distinctBy { it.resourceId }
 
     val resourceId = data.text("resourceId")
         ?: resources.firstOrNull { it.resourceId.trimStart('-').all { ch -> ch.isDigit() } && it.resourceId != "0" }?.resourceId
@@ -359,6 +371,7 @@ fun parseDetailExtras(raw: String, fallbackSubjectId: String = ""): MovieBoxDeta
         coverUrl = data["cover"].imageUrl() ?: data.text("coverUrl") ?: "",
         resourceId = resourceId,
         seNum = data.number("seNum") ?: data.number("totalEpisode") ?: 0,
+        subjectType = data.number("subjectType") ?: 0,
         dubs = dubs,
         resources = resources,
         subtitles = dedupeSubtitles(subtitles),

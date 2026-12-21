@@ -76,6 +76,30 @@ class MovieBoxModelsTest {
     }
 
     @Test
+    fun parsesListAndArrayDataShapes() {
+        val listRaw = """{"code":0,"data":{"list":[{"subjectId":"1","title":"A","cover":"https://x/a.jpg"}]}}"""
+        assertEquals(listOf("A"), parseMovieBoxPage(listRaw).map { it.title })
+
+        val arrayRaw = """{"code":0,"data":[{"subjectId":"2","title":"B","cover":"https://x/b.jpg"}]}"""
+        assertEquals(listOf("B"), parseMovieBoxPage(arrayRaw).map { it.title })
+    }
+
+    @Test
+    fun derivesResourcesFromLanguagesAndSubjectType() {
+        val raw = """
+            {"code":0,"data":{"subjectId":"9","subjectType":2,"languages":[
+              {"type":"resource","subjectId":"123","name":"Server A","totalEpisode":8},
+              {"type":"dub","subjectId":"456","name":"Hindi"}
+            ]}}
+        """.trimIndent()
+
+        val extras = parseDetailExtras(raw)
+        assertEquals(1, extras.resources.size)
+        assertEquals("123", extras.resourceId)
+        assertTrue(extras.isTvShow)
+    }
+
+    @Test
     fun normalizesPosterAndTitleAndDropsInvalidItems() {
         val raw = """
             {"code":0,"data":{"items":[

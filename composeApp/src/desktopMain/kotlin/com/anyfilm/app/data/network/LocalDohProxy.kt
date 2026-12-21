@@ -73,7 +73,15 @@ class LocalDohProxy(private val provider: DohProvider = DohProvider.Cloudflare) 
             val host = authority.substringBefore(':')
             val port = authority.substringAfter(':', "443").toIntOrNull() ?: 443
 
-            val ip = runBlocking { DohResolver.resolve(host, provider) } ?: host
+            val ip = runBlocking { DohResolver.resolve(host, provider) }
+            if (ip == null) {
+                // Fail closed instead of falling back to the system resolver.
+                synchronized(log) { log.appendLine("CONNECT $host:$port -> DoH failed") }
+                runCatching {
+                    c.getOutputStream().write("HTTP/1.1 502 Bad Gateway\r\n\r\n".toByteArray())
+                }
+                return
+            }
             synchronized(log) { log.appendLine("CONNECT $host:$port -> $ip") }
 
             val upstream = try {
