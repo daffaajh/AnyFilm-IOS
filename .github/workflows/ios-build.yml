@@ -125,8 +125,15 @@ jobs:
           xcrun simctl install "$DEVICE" "$APP"
           xcrun simctl launch --terminate-running-process --console "$DEVICE" com.anyfilm.app > app.log 2>&1 &
           LAUNCH_PID=$!
-          sleep 20
-          if xcrun simctl spawn "$DEVICE" launchctl list | grep -q com.anyfilm.app; then
+          RUNNING=0
+          for i in $(seq 1 12); do
+            sleep 5
+            if xcrun simctl spawn "$DEVICE" launchctl list | grep -q com.anyfilm.app; then
+              RUNNING=1
+              break
+            fi
+          done
+          if [ "$RUNNING" = "1" ]; then
             echo "SMOKE TEST PASSED: app is running"
             kill "$LAUNCH_PID" 2>/dev/null || true
           else
