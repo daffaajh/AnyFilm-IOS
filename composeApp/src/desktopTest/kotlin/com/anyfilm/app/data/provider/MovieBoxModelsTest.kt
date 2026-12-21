@@ -166,6 +166,74 @@ class MovieBoxModelsTest {
     }
 
     @Test
+    fun derivesResolutionFromResolutionsQualityHeightAndUrl() {
+        val raw = """
+            {"code":0,"data":{"streams":[
+              {"format":"MP4","url":"https://cdn/list.mp4","resolutions":"360,720,1080","quality":"480p"},
+              {"format":"MP4","url":"https://cdn/quality.mp4","quality":"720p"},
+              {"format":"MP4","url":"https://cdn/height.mp4","height":1080},
+              {"format":"MP4","url":"https://cdn/480p/url.mp4"},
+              {"format":"MP4","url":"https://cdn/none.mp4"}
+            ]}}
+        """.trimIndent()
+
+        val streams = parsePlayStreams(raw)
+
+        assertEquals(1080, streams[0].resolution, "the resolutions list wins over quality")
+        assertEquals(720, streams[1].resolution)
+        assertEquals(1080, streams[2].resolution)
+        assertEquals(480, streams[3].resolution, "resolution is read from the URL path")
+        assertEquals(0, streams[4].resolution)
+        assertEquals("720p", streams[1].label)
+        assertEquals("MP4", streams[4].label)
+    }
+
+    @Test
+    fun keepsDistinctZeroResolutionStreams() {
+        val streams = listOf(
+            PlayStream(format = "MP4", url = "https://cdn/a.mp4"),
+            PlayStream(format = "MP4", url = "https://cdn/b.mp4"),
+            PlayStream(format = "MP4", url = "https://cdn/a.mp4"),
+        )
+
+        val playable = streams.playableStreams()
+
+        assertEquals(2, playable.size)
+        assertEquals(listOf("https://cdn/a.mp4", "https://cdn/b.mp4"), playable.map { it.url })
+    }
+
+    @Test
+    fun adaptiveHlsCollapsesToSingleAutoStream() {
+        val streams = listOf(
+            PlayStream(format = "HLS", url = "https://cdn/720/index.m3u8", resolutions = "720"),
+            PlayStream(format = "HLS", url = "https://cdn/master.m3u8", resolutions = "1080,720,480"),
+            PlayStream(format = "MP4", url = "https://cdn/480.mp4", resolutions = "480"),
+        )
+
+        val playable = streams.playableStreams()
+
+        assertEquals(1, playable.size)
+        assertEquals("Auto", playable.first().label)
+        assertEquals("https://cdn/master.m3u8", playable.first().url)
+        assertTrue(playable.first().isAdaptive)
+        assertTrue(PlayStream(format = "MP4", url = "https://cdn/480.mp4").isAdaptive.not())
+    }
+
+    @Test
+    fun parsesSubtitlesAliasFromPlayInfo() {
+        val raw = """
+            {"code":0,"data":{"subtitles":[
+              {"lan":"id","lanName":"Indonesian","url":"https://cdn/id.srt"}
+            ]}}
+        """.trimIndent()
+
+        val subs = parsePlaySubtitles(raw)
+
+        assertEquals(1, subs.size)
+        assertEquals("Indonesian", subs.first().label)
+    }
+
+    @Test
     fun parsesSeasonInfo() {
         val raw = """
             {"code":0,"data":{"seasons":[

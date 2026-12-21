@@ -16,6 +16,8 @@ data class PlaybackRequest(
     val resourceId: String? = null,
     val se: Int = 1,
     val ep: Int = 1,
+    /** Series-only: films must not send se/ep to the BFF. */
+    val isSeries: Boolean = false,
     val dubs: List<DubOption> = emptyList(),
     /** Stream sign cookie / Referer bundle used for CDN playback and downloads. */
     val cookie: String = "",

@@ -24,6 +24,10 @@ private class DesktopPlayerController : PlayerController {
     override fun seekTo(positionMs: Long) {
         state.positionMs = positionMs
     }
+
+    override fun setPreferredResolution(height: Int) {
+        // Desktop preview has no real playback or adaptive stream.
+    }
 }
 
 @Composable

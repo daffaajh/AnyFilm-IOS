@@ -27,6 +27,12 @@ interface PlayerController {
     fun play()
     fun pause()
     fun seekTo(positionMs: Long)
+
+    /**
+     * Caps adaptive (HLS) playback to at most [height] pixels tall.
+     * No-op on platforms or streams that don't support adaptive quality.
+     */
+    fun setPreferredResolution(height: Int) {}
 }
 
 fun PlayerController.toggle() {

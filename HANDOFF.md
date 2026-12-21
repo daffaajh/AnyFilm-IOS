@@ -88,6 +88,10 @@ Target iOS **hanya** dideklarasikan saat host macOS, jadi compile iOS terjadi di
 ### Streaming / playback (diverifikasi live)
 - **Play-info bisa mengembalikan `format: "DASH"` (URL `.mpd`, HEVC)**. AVPlayer tidak bisa memutar MPD → tampilan hitam tanpa gambar/suara tapi jam jalan. Selalu filter `isPlayable()` (`playableStreams()`), lalu fallback ke `resource/v2`.
 - `play-info` stream punya `signCookie` (kadang berisi `Edge-Cache-Cookie=urlprefix=…`). CDN bisa membalas 429 tanpa Referer/cookie → teruskan lewat `mediaHeaders()` ke AVURLAsset (`AVURLAssetHTTPHeaderFieldsKey`) dan ke request download.
+- `PlaybackRequest.isSeries` menentukan `se/ep`: film mengirim 0 (parameter dihapus dari request), serial mengirim se/ep asli. `season-info/v2` hanya dipanggil untuk serial.
+- Player memakai satu `AVPlayer`: `setMedia()` menukar `AVPlayerItem` (bukan membuat player baru), `DisposableEffect` mem-pause + melepas item saat layar ditutup. Untuk HLS, `preferredMaximumResolution` mengikuti pilihan kualitas/Auto (480p seluler, 720p Wi-Fi).
+- `UIBackgroundModes: audio` ada di Info.plist untuk PiP/background audio.
+- File subtitle diunduh dengan header media yang sama (`fetchText(url, headers)`).
 - Stream bisa `format: MP4` + `codecName: h264`/`hevc`, `resolutions: "360,480,720"`, `size`, `duration` (detik), `id`/`streamId` untuk caption.
 - Konfigurasi `AVAudioSession` (category playback) perlu dilakukan sebelum playback, kalau tidak AVPlayer bisa memutar video tanpa suara.
 - Beberapa judul (contoh: Weak Hero) `play-info`-nya **hanya** DASH → tanpa fallback mirror hasilnya "tidak ada stream".

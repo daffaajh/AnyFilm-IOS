@@ -405,11 +405,31 @@ class MovieBoxClient(private val region: String = "ID") {
     suspend fun seasonInfo(subjectId: String): String =
         getJson(SEASON_INFO_ENDPOINT, mapOf("subjectId" to subjectId))
 
-    /** Fetches an arbitrary text resource (subtitle .srt/.vtt files). */
-    suspend fun fetchText(url: String): String = http.get(url).bodyAsText()
+    /** Fetches an arbitrary text resource (subtitle .srt/.vtt files), with optional UA/Referer/Cookie. */
+    suspend fun fetchText(url: String, headers: Map<String, String> = emptyMap()): String =
+        http.get(url) {
+            headers.forEach { (key, value) ->
+                this.headers.remove(key)
+                header(key, value)
+            }
+        }.bodyAsText()
 
-    suspend fun extCaptions(subjectId: String, resourceId: String): String =
-        getJson(EXT_CAPTIONS_ENDPOINT, mapOf("subjectId" to subjectId, "resourceId" to resourceId))
+    suspend fun extCaptions(
+        subjectId: String,
+        resourceId: String,
+        se: Int = 0,
+        ep: Int = 0,
+        lan: String? = null,
+    ): String = getJson(
+        EXT_CAPTIONS_ENDPOINT,
+        buildMap {
+            put("subjectId", subjectId)
+            put("resourceId", resourceId)
+            if (se > 0) put("se", se.toString())
+            if (ep > 0) put("ep", ep.toString())
+            if (!lan.isNullOrBlank()) put("lan", lan)
+        },
+    )
 
     suspend fun streamCaptions(subjectId: String, streamId: String): String =
         getJson(STREAM_CAPTIONS_ENDPOINT, mapOf("subjectId" to subjectId, "streamId" to streamId))
@@ -423,13 +443,15 @@ class MovieBoxClient(private val region: String = "ID") {
         resourceId: String?,
         streamId: String? = null,
         playInfoRaw: String? = null,
+        se: Int = 0,
+        ep: Int = 0,
     ): List<MovieBoxSubtitle> {
         val all = mutableListOf<MovieBoxSubtitle>()
         if (playInfoRaw != null) all += parsePlaySubtitles(playInfoRaw)
         // get-ext-captions only accepts positive numeric resource ids; user-uploaded
         // resources are negative and answer PARAMS_ERROR (same guard as the Android client).
         if (resourceId != null && resourceId.isNotEmpty() && resourceId != "0" && resourceId.all { it.isDigit() }) {
-            runCatching { all += parseCaptions(extCaptions(subjectId, resourceId)) }
+            runCatching { all += parseCaptions(extCaptions(subjectId, resourceId, se = se, ep = ep)) }
         }
         if (streamId != null) {
             runCatching { all += parseCaptions(streamCaptions(subjectId, streamId)) }

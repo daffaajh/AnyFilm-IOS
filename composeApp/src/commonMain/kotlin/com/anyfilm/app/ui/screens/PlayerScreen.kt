@@ -50,6 +50,7 @@ import com.anyfilm.app.data.provider.autoStream
 import com.anyfilm.app.data.provider.dedupeSubtitles
 import com.anyfilm.app.data.provider.parseCaptions
 import com.anyfilm.app.data.provider.parsePlayInfo
+import com.anyfilm.app.data.provider.parsePlaySubtitles
 import com.anyfilm.app.data.provider.playableStreams
 import com.anyfilm.app.data.subtitle.SubtitleCue
 import com.anyfilm.app.data.subtitle.cueAt
@@ -99,8 +100,11 @@ fun PlayerScreen(
     val cellular = remember { isCellularNetwork() }
     val scope = rememberCoroutineScope()
 
+    val se = if (request.isSeries) request.se else 0
+    val ep = if (request.isSeries) request.ep else 0
+
     // Resolve streams and subtitle tracks for the active subject/resource.
-    LaunchedEffect(activeSubjectId, activeResourceId, request.se, request.ep, reload) {
+    LaunchedEffect(activeSubjectId, request.se, request.ep, reload) {
         val subjectId = activeSubjectId ?: return@LaunchedEffect
         if (request.provider != Provider.MovieBox) return@LaunchedEffect
         status = "Memuat stream…"
@@ -112,14 +116,13 @@ fun PlayerScreen(
             if (rid == null) {
                 ex = client.detailExtras(subjectId)
                 rid = ex.resourceId
-                activeResourceId = rid
                 dubs = mergeDubOptions(dubs, ex.dubs)
             }
             if (rid == null) {
                 loadError = "Resource tidak ditemukan untuk judul ini."
                 return@runCatching
             }
-            val raw = client.playInfo(subjectId, rid, se = request.se, ep = request.ep)
+            val raw = client.playInfo(subjectId, rid, se = se, ep = ep)
             val info = parsePlayInfo(raw)
             val list = (info?.let { it.streams.ifEmpty { it.streamList } } ?: emptyList()).playableStreams()
             streams = list
@@ -132,9 +135,11 @@ fun PlayerScreen(
             if (chosen != null) {
                 if (chosen.url.isNotBlank() && chosen.url != streamUrl) streamUrl = chosen.url
                 streamCookie = chosen.signCookie.ifBlank { request.cookie }
+                // Cap adaptive (HLS) playback to the Auto network budget.
+                controller.setPreferredResolution(if (autoQuality) (if (cellular) 480 else 720) else chosen.resolution)
             } else {
                 // Only DASH/placeholder streams: fall back to the resource mirrors.
-                val mirror = client.resourceMirrors(subjectId, se = request.se, ep = request.ep).firstOrNull()
+                val mirror = client.resourceMirrors(subjectId, se = se, ep = ep).firstOrNull()
                 if (mirror != null) {
                     streamUrl = mirror.playUrl
                     streamCookie = mirror.signCookie
@@ -146,6 +151,8 @@ fun PlayerScreen(
                     resourceId = rid,
                     streamId = chosen?.streamKey,
                     playInfoRaw = raw,
+                    se = se,
+                    ep = ep,
                 ) + (ex?.subtitles ?: emptyList()),
             )
             subtitles = merged
@@ -167,7 +174,7 @@ fun PlayerScreen(
                     } else {
                         emptyList()
                     }
-                    (dInfo?.subTitleList ?: emptyList()) + de.subtitles + captions
+                    parsePlaySubtitles(dRaw) + de.subtitles + captions
                 }.getOrDefault(emptyList())
                 subtitleCache[key] = found
                 merged = merged + found
@@ -184,7 +191,9 @@ fun PlayerScreen(
     LaunchedEffect(selectedSubtitle) {
         val sub = selectedSubtitle ?: return@LaunchedEffect
         cues = emptyList()
-        val raw = runCatching { SharedMovieBoxClient.fetchText(sub.url) }.getOrNull()
+        val raw = runCatching {
+            SharedMovieBoxClient.fetchText(sub.url, mediaHeaders(streamCookie))
+        }.getOrNull()
         cues = raw?.let { parseSubtitleCues(it) } ?: emptyList()
         if (cues.isEmpty()) status = "Subtitle ${sub.label} tidak bisa dimuat"
     }
@@ -273,20 +282,34 @@ fun PlayerScreen(
                 color = TextSecondary,
             )
             val playbackError = controller.state.errorMessage
-            if (playbackError != null || status != null) {
-                Spacer(Modifier.height(Spacing.xxs))
-                Text(
-                    text = playbackError ?: status.orEmpty(),
-                    style = EditorialType.caption,
-                    color = if (playbackError != null) LiveRed else TextSecondary,
-                )
-            } else {
-                Spacer(Modifier.height(Spacing.xxs))
-                Text(
-                    text = "Double-tap kiri/kanan untuk −10s/+10s",
-                    style = EditorialType.caption,
-                    color = TextSecondary,
-                )
+            when {
+                playbackError != null -> {
+                    Spacer(Modifier.height(Spacing.xxs))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    ) {
+                        Text(
+                            text = playbackError,
+                            style = EditorialType.caption,
+                            color = LiveRed,
+                            modifier = Modifier.weight(1f),
+                        )
+                        DarkPill("Coba lagi") { reload++ }
+                    }
+                }
+                status != null -> {
+                    Spacer(Modifier.height(Spacing.xxs))
+                    Text(status.orEmpty(), style = EditorialType.caption, color = TextSecondary)
+                }
+                else -> {
+                    Spacer(Modifier.height(Spacing.xxs))
+                    Text(
+                        text = "Double-tap kiri/kanan untuk −10s/+10s",
+                        style = EditorialType.caption,
+                        color = TextSecondary,
+                    )
+                }
             }
             Spacer(Modifier.height(Spacing.md))
 
@@ -329,6 +352,7 @@ fun PlayerScreen(
                     item {
                         ChoicePill("Auto", selected = autoQuality) {
                             autoQuality = true
+                            controller.setPreferredResolution(if (cellular) 480 else 720)
                             streams.autoStream(cellular)?.let { target ->
                                 if (target.url != streamUrl) {
                                     pendingSeekMs = controller.state.positionMs
@@ -347,6 +371,7 @@ fun PlayerScreen(
                         ChoicePill(label, selected = !autoQuality && stream.url == streamUrl) {
                             if (stream.url != streamUrl) {
                                 autoQuality = false
+                                controller.setPreferredResolution(stream.resolution)
                                 pendingSeekMs = controller.state.positionMs
                                 streamUrl = stream.url
                                 streamCookie = stream.signCookie.ifBlank { request.cookie }

@@ -3,6 +3,7 @@
 package com.anyfilm.app
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -16,16 +17,21 @@ import platform.AVFoundation.AVPlayer
 import platform.AVFoundation.AVPlayerItem
 import platform.AVFoundation.AVPlayerItemStatusFailed
 import platform.AVFoundation.AVURLAsset
+import platform.AVFoundation.asset
+import platform.AVFoundation.cancelLoading
 import platform.AVFoundation.currentItem
 import platform.AVFoundation.currentTime
 import platform.AVFoundation.duration
 import platform.AVFoundation.pause
 import platform.AVFoundation.play
+import platform.AVFoundation.preferredMaximumResolution
 import platform.AVFoundation.rate
+import platform.AVFoundation.replaceCurrentItemWithPlayerItem
 import platform.AVFoundation.seekToTime
 import platform.AVFAudio.AVAudioSession
 import platform.AVFAudio.AVAudioSessionCategoryPlayback
 import platform.AVKit.AVPlayerViewController
+import platform.CoreGraphics.CGSizeMake
 import platform.CoreMedia.CMTimeGetSeconds
 import platform.CoreMedia.CMTimeMakeWithSeconds
 import platform.Foundation.NSSelectorFromString
@@ -39,8 +45,53 @@ private fun mediaUrl(url: String): NSURL = when {
     else -> NSURL(string = url)
 }
 
-private class IosPlayerController(internal val player: AVPlayer) : PlayerController {
+/**
+ * Owns one AVPlayer for the whole lifetime of the composable. Switching media
+ * only replaces the player item, so the AVPlayerViewController keeps its player
+ * and the previous HLS session is torn down instead of leaking.
+ */
+private class IosPlayerController(
+    initialUrl: String,
+    initialHeaders: Map<String, String>,
+) : PlayerController {
     override val state: PlayerUiState = PlayerUiState()
+
+    internal val player: AVPlayer
+
+    /** Media currently loaded, so repeated setMedia calls for the same source are no-ops. */
+    private var loadedUrl: String = initialUrl
+    private var loadedHeaders: Map<String, String> = initialHeaders
+
+    /** Adaptive rendition cap requested through [setPreferredResolution]; 0 means Auto. */
+    private var preferredHeight: Int = 0
+
+    /** Outgoing item kept referenced until the swap finished, then released. */
+    private var retiredItem: AVPlayerItem? = null
+
+    init {
+        activateAudioSession()
+        player = AVPlayer(createPlayerItem(initialUrl, initialHeaders))
+    }
+
+    internal fun setMedia(url: String, headers: Map<String, String>) {
+        if (url == loadedUrl && headers == loadedHeaders) return
+        loadedUrl = url
+        loadedHeaders = headers
+        player.pause()
+        retiredItem = player.currentItem
+        val item = createPlayerItem(url, headers)
+        applyPreferredResolution(item)
+        player.replaceCurrentItemWithPlayerItem(item)
+        // Cancel pending asset loads, then drop the reference so ARC frees the old item.
+        retiredItem?.asset?.cancelLoading()
+        retiredItem = null
+    }
+
+    internal fun release() {
+        player.pause()
+        player.replaceCurrentItemWithPlayerItem(null)
+        retiredItem = null
+    }
 
     override fun play() {
         player.play()
@@ -52,6 +103,22 @@ private class IosPlayerController(internal val player: AVPlayer) : PlayerControl
 
     override fun seekTo(positionMs: Long) {
         player.seekToTime(CMTimeMakeWithSeconds(positionMs / 1000.0, 600))
+    }
+
+    override fun setPreferredResolution(height: Int) {
+        preferredHeight = height
+        applyPreferredResolution(player.currentItem)
+    }
+
+    /** Caps HLS variant selection; AVPlayer ignores this for progressive MP4. */
+    private fun applyPreferredResolution(item: AVPlayerItem?) {
+        val target = item ?: return
+        target.preferredMaximumResolution = if (preferredHeight > 0) {
+            // Assume 16:9 so a single height maps to a sane width cap.
+            CGSizeMake(preferredHeight * 16.0 / 9.0, preferredHeight.toDouble())
+        } else {
+            CGSizeMake(0.0, 0.0)
+        }
     }
 }
 
@@ -71,6 +138,9 @@ private fun syncState(controller: IosPlayerController) {
             AVPlayerItemStatusFailed -> item.error?.localizedDescription ?: "Playback gagal"
             else -> null
         }
+    } else {
+        controller.state.durationMs = 0L
+        controller.state.errorMessage = null
     }
     controller.state.isPlaying = player.rate > 0f
 }
@@ -82,24 +152,38 @@ private fun activateAudioSession() {
     }
 }
 
-private fun createPlayer(url: String, headers: Map<String, String>): AVPlayer {
-    activateAudioSession()
+private fun createPlayerItem(url: String, headers: Map<String, String>): AVPlayerItem {
     val nsUrl = mediaUrl(url)
-    if (headers.isEmpty()) return AVPlayer(uRL = nsUrl)
     // AVURLAsset reads the media request headers from this options key.
-    val asset = AVURLAsset(nsUrl, mapOf("AVURLAssetHTTPHeaderFieldsKey" to headers))
-    return AVPlayer(AVPlayerItem(asset))
+    val options: Map<Any?, Any> = if (headers.isEmpty()) {
+        emptyMap()
+    } else {
+        mapOf("AVURLAssetHTTPHeaderFieldsKey" to headers)
+    }
+    return AVPlayerItem(AVURLAsset(nsUrl, options))
 }
 
 @Composable
 actual fun rememberPlayerController(url: String, headers: Map<String, String>): PlayerController {
-    val controller = remember(url, headers) { IosPlayerController(createPlayer(url, headers)) }
+    // One controller (and one AVPlayer) per composable; media changes reuse it.
+    val controller = remember { IosPlayerController(url, headers) }
+
+    LaunchedEffect(controller, url, headers) {
+        controller.setMedia(url, headers)
+    }
+
+    // Poll playback state: fast while playing, slower while paused. Cancelled on dispose.
     LaunchedEffect(controller) {
         while (true) {
             syncState(controller)
-            delay(250)
+            delay(if (controller.state.isPlaying) 250L else 500L)
         }
     }
+
+    DisposableEffect(controller) {
+        onDispose { controller.release() }
+    }
+
     return controller
 }
 
@@ -130,8 +214,24 @@ private class DoubleTapTarget(private val controller: PlayerController) : NSObje
 
 @Composable
 actual fun VideoPlayer(url: String, modifier: Modifier, controller: PlayerController?) {
-    val player = (controller as? IosPlayerController)?.player
-        ?: remember(url) { AVPlayer(uRL = mediaUrl(url)) }
+    val iosController = controller as? IosPlayerController
+    // Standalone preview player used only when no controller is supplied.
+    val fallbackPlayer = if (iosController == null) {
+        remember(url) { AVPlayer(uRL = mediaUrl(url)) }
+    } else {
+        null
+    }
+    val player: AVPlayer = iosController?.player ?: checkNotNull(fallbackPlayer)
+
+    if (fallbackPlayer != null) {
+        DisposableEffect(fallbackPlayer) {
+            onDispose {
+                fallbackPlayer.pause()
+                fallbackPlayer.replaceCurrentItemWithPlayerItem(null)
+            }
+        }
+    }
+
     val gestureTarget = remember(controller) { controller?.let { DoubleTapTarget(it) } }
     UIKitViewController(
         factory = {

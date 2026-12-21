@@ -2,10 +2,17 @@ package com.anyfilm.app.data.provider
 
 import com.anyfilm.app.data.Movie
 import com.anyfilm.app.data.Provider
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -165,8 +172,28 @@ data class PlayInfoData(
     val streams: List<PlayStream> = emptyList(),
     val streamList: List<PlayStream> = emptyList(),
     val subTitleList: List<MovieBoxSubtitle> = emptyList(),
+    // Caption aliases differ per endpoint, so keep the raw element and normalize it lazily.
+    val subtitles: JsonElement? = null,
     val displayResolutions: String = "",
 )
+
+/**
+ * Reads any JSON scalar as text: the BFF sends `height`/`resolution` as either
+ * numbers (`720`) or strings (`"720p"`), and both must survive deserialization.
+ */
+private object FlexibleStringSerializer : KSerializer<String> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("MovieBoxFlexibleString", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): String {
+        if (decoder is JsonDecoder) {
+            return (decoder.decodeJsonElement() as? JsonPrimitive)?.content.orEmpty()
+        }
+        return decoder.decodeString()
+    }
+
+    override fun serialize(encoder: Encoder, value: String) = encoder.encodeString(value)
+}
 
 @Serializable
 data class PlayStream(
@@ -179,20 +206,48 @@ data class PlayStream(
     val signCookie: String = "",
     @SerialName("id") val id: String = "",
     @SerialName("streamId") val streamId: String = "",
+    @Serializable(with = FlexibleStringSerializer::class) val quality: String = "",
+    @SerialName("resolution") @Serializable(with = FlexibleStringSerializer::class) val resolutionField: String = "",
+    @Serializable(with = FlexibleStringSerializer::class) val height: String = "",
 ) {
     val streamKey: String get() = id.ifEmpty { streamId }
 
+    /**
+     * Best known height: the `resolutions` list first, then the single
+     * `resolution`/`quality`/`height` fields, then a `/NNNp/` URL segment.
+     */
     val resolution: Int
-        get() = resolutions
-            .split(',')
-            .mapNotNull { it.trim().trimEnd('p', 'P').toIntOrNull() }
-            .filter { it in 1..4320 }
-            .maxOrNull() ?: 0
+        get() = resolutions.resolutionListOrNull()
+            ?: resolutionField.resolutionListOrNull()
+            ?: quality.resolutionOrNull()
+            ?: height.resolutionOrNull()
+            ?: URL_RESOLUTION.find(url)?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it in 1..4320 }
+            ?: 0
 
-    val label: String get() = resolution.takeIf { it > 0 }?.let { "${it}p" } ?: format.ifBlank { "Auto" }
+    val label: String
+        get() = when {
+            format.equals("Auto", ignoreCase = true) -> "Auto"
+            resolution > 0 -> "${resolution}p"
+            else -> format.ifBlank { "Auto" }
+        }
+
+    /** HLS master playlists: AVPlayer switches bitrate itself, so one entry is enough. */
+    val isAdaptive: Boolean
+        get() = url.contains(".m3u8", ignoreCase = true) || format.equals("HLS", ignoreCase = true)
 
     val isH264: Boolean get() = codecName.equals("h264", true) || codecName.equals("avc", true)
 }
+
+private val URL_RESOLUTION = Regex("""/(\d{3,4})p/""", RegexOption.IGNORE_CASE)
+
+private fun String.resolutionOrNull(): Int? {
+    val text = trim().trimEnd('p', 'P')
+    val value = text.toIntOrNull() ?: text.toDoubleOrNull()?.toInt()
+    return value?.takeIf { it in 1..4320 }
+}
+
+private fun String.resolutionListOrNull(): Int? =
+    split(',').mapNotNull { it.resolutionOrNull() }.maxOrNull()
 
 private val PLACEHOLDER_MARKERS = listOf(
     "macdn.aoneroom.com",
@@ -213,14 +268,30 @@ fun PlayStream.isPlayable(): Boolean {
     return PLACEHOLDER_MARKERS.none { u.contains(it) }
 }
 
-/** Keeps only streams AVPlayer can play, one per quality, best quality first. */
-fun List<PlayStream>.playableStreams(): List<PlayStream> =
-    filter { it.isPlayable() }
+/**
+ * Keeps only streams AVPlayer can play, best quality first. Adaptive HLS is
+ * collapsed into a single "Auto" entry that points at the master playlist.
+ */
+fun List<PlayStream>.playableStreams(): List<PlayStream> {
+    val playable = filter { it.isPlayable() }
+    val adaptiveMaster = playable
+        .filter { it.isAdaptive }
+        .sortedWith(
+            compareByDescending<PlayStream> { it.url.contains("master", ignoreCase = true) }
+                .thenByDescending { it.format.equals("HLS", ignoreCase = true) }
+                .thenBy { URL_RESOLUTION.containsMatchIn(it.url) },
+        )
+        .firstOrNull()
+    if (adaptiveMaster != null) return listOf(adaptiveMaster.copy(format = "Auto"))
+
+    return playable
         .sortedWith(
             compareByDescending<PlayStream> { it.resolution }
                 .thenByDescending { if (it.isH264) 1 else 0 },
         )
-        .distinctBy { it.resolution }
+        // Unknown-resolution streams are distinct URLs, not one shared "0p" bucket.
+        .distinctBy { if (it.resolution > 0) "r${it.resolution}" else it.url }
+}
 
 /**
  * "Auto" quality: conservative cap per network (480p on cellular, 720p on Wi-Fi),
@@ -245,7 +316,10 @@ fun parsePlayStreams(raw: String): List<PlayStream> = parsePlayInfo(raw)?.let { 
     data.streams.ifEmpty { data.streamList }
 } ?: emptyList()
 
-fun parsePlaySubtitles(raw: String): List<MovieBoxSubtitle> = parsePlayInfo(raw)?.subTitleList ?: emptyList()
+fun parsePlaySubtitles(raw: String): List<MovieBoxSubtitle> {
+    val info = parsePlayInfo(raw) ?: return emptyList()
+    return info.subTitleList + info.subtitles.subtitleEntries()
+}
 
 // ── Dubs, resources and captions ────────────────────────────────────────
 
@@ -382,8 +456,19 @@ fun parseDetailExtras(raw: String, fallbackSubjectId: String = ""): MovieBoxDeta
 fun parseCaptions(raw: String): List<MovieBoxSubtitle> = try {
     val root = json.parseToJsonElement(raw) as? JsonObject ?: return emptyList()
     val data = root.obj("data") ?: root
-    val array = data.firstItems("extCaptions", "captions", "subTitleList", "list")
-    val captions = array.mapNotNull { element ->
+    dedupeSubtitles(data.firstItems("extCaptions", "captions", "subTitleList", "list").subtitleEntries())
+} catch (_: Exception) {
+    emptyList()
+}
+
+/** Normalizes caption arrays; non-object entries and relative URLs are dropped. */
+private fun JsonElement?.subtitleEntries(): List<MovieBoxSubtitle> {
+    val array = when (this) {
+        is JsonArray -> this
+        is JsonObject -> (this["list"] ?: this["items"] ?: this["subTitleList"]) as? JsonArray
+        else -> null
+    } ?: return emptyList()
+    return array.mapNotNull { element ->
         val obj = element as? JsonObject ?: return@mapNotNull null
         val url = (obj.text("url") ?: obj.text("src"))?.trim() ?: return@mapNotNull null
         if (!url.startsWith("http")) return@mapNotNull null
@@ -393,9 +478,6 @@ fun parseCaptions(raw: String): List<MovieBoxSubtitle> = try {
             url = url,
         )
     }
-    dedupeSubtitles(captions)
-} catch (_: Exception) {
-    emptyList()
 }
 
 /** Dedupes by URL; repeated languages get a (2), (3)… suffix so the picker stays readable. */
