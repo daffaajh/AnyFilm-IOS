@@ -75,12 +75,10 @@ private fun syncState(controller: IosPlayerController) {
     controller.state.isPlaying = player.rate > 0f
 }
 
-/** Without an active playback audio session AVPlayer can render video silently. */
+/** Without a playback audio session AVPlayer can render video silently. */
 private fun activateAudioSession() {
     runCatching {
-        val session = AVAudioSession.sharedInstance()
-        session.setCategory(AVAudioSessionCategoryPlayback, null)
-        session.setActive(true, null)
+        AVAudioSession.sharedInstance().setCategory(AVAudioSessionCategoryPlayback, null)
     }
 }
 
