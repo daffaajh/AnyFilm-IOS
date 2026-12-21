@@ -236,6 +236,16 @@ data class PlayStream(
         get() = url.contains(".m3u8", ignoreCase = true) || format.equals("HLS", ignoreCase = true)
 
     val isH264: Boolean get() = codecName.equals("h264", true) || codecName.equals("avc", true)
+
+    /** AVPlayer only decodes these codecs; AV1/VP9/VVC would render audio-only or nothing. */
+    val isSupportedCodec: Boolean
+        get() {
+            val codec = codecName.trim().lowercase()
+            if (codec.isEmpty()) return true
+            return codec.contains("h264") || codec.contains("avc") ||
+                codec.contains("hevc") || codec.contains("h265") ||
+                codec.contains("hvc1") || codec.contains("hev1")
+        }
 }
 
 private val URL_RESOLUTION = Regex("""/(\d{3,4})p/""", RegexOption.IGNORE_CASE)
@@ -270,6 +280,7 @@ fun isPlaceholderMediaUrl(url: String): Boolean {
 fun PlayStream.isPlayable(): Boolean {
     val u = url.trim().lowercase()
     if (!u.startsWith("http")) return false
+    if (!isSupportedCodec) return false
     if (format.equals("DASH", ignoreCase = true) || u.contains(".mpd")) return false
     return !isPlaceholderMediaUrl(u)
 }
@@ -292,8 +303,9 @@ fun List<PlayStream>.playableStreams(): List<PlayStream> {
 
     return playable
         .sortedWith(
-            compareByDescending<PlayStream> { it.resolution }
-                .thenByDescending { if (it.isH264) 1 else 0 },
+            // H.264 first: HEVC failures show up as audio-only playback.
+            compareByDescending<PlayStream> { if (it.isH264) 1 else 0 }
+                .thenByDescending { it.resolution },
         )
         // Unknown-resolution streams are distinct URLs, not one shared "0p" bucket.
         .distinctBy { if (it.resolution > 0) "r${it.resolution}" else it.url }

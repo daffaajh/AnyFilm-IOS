@@ -15,13 +15,19 @@ import androidx.compose.ui.layout.ContentScale
 import com.anyfilm.app.data.ArchiveApi
 import com.anyfilm.app.theme.SurfaceHigher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 /** Platform image decode (skiko on iOS and desktop). */
 expect fun decodeImage(bytes: ByteArray): ImageBitmap?
 
-/** URL-keyed bitmap cache shared by all posters. */
-private val imageCache = mutableMapOf<String, ImageBitmap>()
+// Bounded FIFO cache: full-resolution bitmaps are heavy and this used to grow forever.
+private const val MAX_CACHED_IMAGES = 60
+private val imageCache = linkedMapOf<String, ImageBitmap>()
+
+// Never decode more than a few posters at once (memory spikes on device).
+private val decodeGate = Semaphore(4)
 
 @Composable
 fun NetworkImage(
@@ -32,15 +38,20 @@ fun NetworkImage(
 ) {
     var bitmap by remember(url) { mutableStateOf(imageCache[url]) }
     LaunchedEffect(url) {
-        if (imageCache[url] != null) {
-            bitmap = imageCache[url]
+        imageCache[url]?.let {
+            bitmap = it
             return@LaunchedEffect
         }
-        // Fetch + decode off the main thread to avoid stalls and watchdog kills.
+        // Fetch + decode off the main thread, with bounded concurrency.
         val decoded = withContext(Dispatchers.Default) {
-            runCatching { decodeImage(ArchiveApi.imageBytes(url)) }.getOrNull()
+            decodeGate.withPermit {
+                runCatching { decodeImage(ArchiveApi.imageBytes(url)) }.getOrNull()
+            }
         }
         if (decoded != null) {
+            if (imageCache.size >= MAX_CACHED_IMAGES) {
+                imageCache.keys.firstOrNull()?.let { imageCache.remove(it) }
+            }
             imageCache[url] = decoded
             bitmap = decoded
         }

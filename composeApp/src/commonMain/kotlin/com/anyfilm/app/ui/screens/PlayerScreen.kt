@@ -341,6 +341,7 @@ fun PlayerScreen(
                     "S${request.se}E${request.ep}",
                     streamInfo?.label,
                     streamInfo?.codecName?.takeIf { it.isNotBlank() }?.uppercase(),
+                    controller.state.videoSize.takeIf { it.isNotBlank() },
                     selectedSubtitle?.let { "Sub ${it.label}" },
                 ).joinToString(" · "),
                 style = EditorialType.caption,

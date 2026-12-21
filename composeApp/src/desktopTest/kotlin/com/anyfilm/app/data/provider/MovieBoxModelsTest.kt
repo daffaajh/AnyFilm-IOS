@@ -154,6 +154,17 @@ class MovieBoxModelsTest {
     }
 
     @Test
+    fun unsupportedCodecsAreDropped() {
+        val streams = listOf(
+            PlayStream(format = "MP4", url = "https://cdn/av1.mp4", resolutions = "1080", codecName = "av1"),
+            PlayStream(format = "MP4", url = "https://cdn/vp9.mp4", resolutions = "1080", codecName = "vp9"),
+            PlayStream(format = "MP4", url = "https://cdn/h264.mp4", resolutions = "720", codecName = "h264"),
+        ).playableStreams()
+
+        assertEquals(listOf("720p"), streams.map { it.label })
+    }
+
+    @Test
     fun autoStreamCapsByNetworkAndPrefersH264() {
         val streams = listOf(
             PlayStream(format = "MP4", url = "https://cdn/1080-hevc.mp4", resolutions = "1080", codecName = "hevc"),

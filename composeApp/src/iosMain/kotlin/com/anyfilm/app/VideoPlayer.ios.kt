@@ -16,6 +16,8 @@ import kotlinx.coroutines.delay
 import platform.AVFoundation.AVPlayer
 import platform.AVFoundation.AVPlayerItem
 import platform.AVFoundation.AVPlayerItemStatusFailed
+import platform.AVFoundation.AVPlayerItemStatusReadyToPlay
+import platform.AVFoundation.presentationSize
 import platform.AVFoundation.AVURLAsset
 import platform.AVFoundation.asset
 import platform.AVFoundation.cancelLoading
@@ -137,6 +139,14 @@ private fun syncState(controller: IosPlayerController) {
         controller.state.errorMessage = when (item.status) {
             AVPlayerItemStatusFailed -> item.error?.localizedDescription ?: "Playback gagal"
             else -> null
+        }
+        val (videoWidth, videoHeight) = item.presentationSize.useContents { width to height }
+        controller.state.videoSize = if (videoWidth > 0.0 && videoHeight > 0.0) {
+            "${videoWidth.toInt()}×${videoHeight.toInt()}"
+        } else if (item.status == AVPlayerItemStatusReadyToPlay) {
+            "audio-only"
+        } else {
+            ""
         }
     } else {
         controller.state.durationMs = 0L

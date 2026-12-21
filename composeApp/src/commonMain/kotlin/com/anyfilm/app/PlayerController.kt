@@ -16,6 +16,9 @@ class PlayerUiState {
 
     /** Native playback failure (unsupported codec, HTTP error, …), if any. */
     var errorMessage by mutableStateOf<String?>(null)
+
+    /** Decoded video dimensions ("1280×720") or "audio-only" when there is no video track. */
+    var videoSize by mutableStateOf("")
 }
 
 /**
