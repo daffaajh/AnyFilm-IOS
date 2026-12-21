@@ -35,4 +35,9 @@ data class PlaybackRequest(
     /** Intro range in seconds (AniFam skip data) for the "Lewati intro" action. */
     val introStartSec: Int? = null,
     val introEndSec: Int? = null,
+    /** Episode numbers available in the current season (next/prev navigation). */
+    val episodeNumbers: List<Int> = emptyList(),
+    /** AniFam episode number → episode id, so the player can switch episodes itself. */
+    val aniFamEpisodeIds: Map<Int, Int> = emptyMap(),
+    val aniFamTrack: String = "sub",
 )

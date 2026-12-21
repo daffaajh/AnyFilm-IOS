@@ -211,6 +211,7 @@ fun DetailScreen(
         dubs = dubChoices,
         cookie = cookie,
         posterUrl = movie.posterUrl,
+        episodeNumbers = (1..episodeCountFor(seasons, activeSeason)).toList(),
     )
 
     /**

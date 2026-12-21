@@ -105,6 +105,9 @@ fun AniFamDetailScreen(
                         initialSubtitles = source.subtitles.map { PlaybackSubtitle(it.label, it.url) },
                         introStartSec = source.skipIntro?.first,
                         introEndSec = source.skipIntro?.second,
+                        episodeNumbers = episodes.map { it.number },
+                        aniFamEpisodeIds = episodes.associate { it.number to it.id },
+                        aniFamTrack = track,
                     ),
                 )
             }.onFailure { playError = it.message ?: "Gagal memutar episode" }

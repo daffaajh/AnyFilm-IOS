@@ -31,6 +31,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -49,6 +50,7 @@ import com.anyfilm.app.data.mediaHeaders
 import com.anyfilm.app.data.network.isCellularNetwork
 import com.anyfilm.app.data.provider.HlsVariant
 import com.anyfilm.app.data.provider.MovieBoxDetailExtras
+import com.anyfilm.app.data.provider.SharedAniFamClient
 import com.anyfilm.app.data.provider.MovieBoxDub
 import com.anyfilm.app.data.provider.MovieBoxWebClient
 import com.anyfilm.app.data.provider.MovieBoxSubtitle
@@ -112,8 +114,11 @@ fun PlayerScreen(
     var status by remember(request) { mutableStateOf<String?>(null) }
     var loadError by remember(request) { mutableStateOf<String?>(null) }
     val historyId = request.subjectId ?: request.streamUrl
+    var currentSe by remember(request) { mutableStateOf(request.se) }
+    var currentEp by remember(request) { mutableStateOf(request.ep) }
+    var autoNext by remember(request) { mutableStateOf(true) }
     var pendingSeekMs by remember(request) {
-        mutableStateOf(WatchHistory.resumeFor(historyId, request.se, request.ep)?.positionMs ?: 0L)
+        mutableStateOf(WatchHistory.resumeFor(historyId, currentSe, currentEp)?.positionMs ?: 0L)
     }
     var reload by remember(request) { mutableStateOf(0) }
     var autoQuality by remember(request) { mutableStateOf(true) }
@@ -126,11 +131,13 @@ fun PlayerScreen(
     val cellular = remember { isCellularNetwork() }
     val scope = rememberCoroutineScope()
 
-    val se = if (request.isSeries) request.se else 0
-    val ep = if (request.isSeries) request.ep else 0
+    val se = if (request.isSeries) currentSe else 0
+    val ep = if (request.isSeries) currentEp else 0
+    val nextEpisode = request.episodeNumbers.filter { it > currentEp }.minOrNull()
+    val prevEpisode = request.episodeNumbers.filter { it < currentEp }.maxOrNull()
 
     // Resolve streams and subtitle tracks for the active subject/resource.
-    LaunchedEffect(activeSubjectId, request.se, request.ep, reload) {
+    LaunchedEffect(activeSubjectId, currentSe, currentEp, reload) {
         val subjectId = activeSubjectId ?: return@LaunchedEffect
         if (request.provider != Provider.MovieBox) return@LaunchedEffect
         status = "Memuat stream…"
@@ -228,11 +235,11 @@ fun PlayerScreen(
                 .sortedByDescending { dub -> listOf("sub", "eng", "indo").count { dub.label.contains(it, true) } }
                 .take(4)
             dubTargets.forEach { dub ->
-                val key = "${dub.subjectId}:${request.se}:${request.ep}"
+                val key = "${dub.subjectId}:$currentSe:$currentEp"
                 val found = subtitleCache[key] ?: runCatching {
                     val de = client.detailExtras(dub.subjectId)
                     val dRid = de.resourceId ?: return@runCatching emptyList()
-                    val dRaw = client.playInfo(dub.subjectId, dRid, se = request.se, ep = request.ep)
+                    val dRaw = client.playInfo(dub.subjectId, dRid, se = currentSe, ep = currentEp)
                     val dInfo = parsePlayInfo(dRaw)
                     val dStreamId = dInfo?.streams?.firstOrNull()?.streamKey
                     val captions = if (dStreamId != null) {
@@ -317,12 +324,12 @@ fun PlayerScreen(
         if (position <= 0) return
         WatchHistory.save(
             WatchEntry(
-                key = WatchHistory.keyOf(historyId, request.se, request.ep),
+                key = WatchHistory.keyOf(historyId, currentSe, currentEp),
                 title = request.title,
                 subjectId = request.subjectId.orEmpty(),
                 resourceId = request.resourceId,
-                se = request.se,
-                ep = request.ep,
+                se = currentSe,
+                ep = currentEp,
                 isSeries = request.isSeries,
                 positionMs = position,
                 durationMs = duration,
@@ -331,6 +338,42 @@ fun PlayerScreen(
                 cookie = streamCookie,
             ),
         )
+    }
+
+    fun goToEpisode(target: Int) {
+        if (target == currentEp) return
+        autoNext = false
+        currentEp = target
+        if (request.provider == Provider.AniFam) {
+            val episodeId = request.aniFamEpisodeIds[target] ?: return
+            scope.launch {
+                runCatching {
+                    val play = SharedAniFamClient.play(episodeId, request.aniFamTrack)
+                        ?: error("Stream tidak tersedia untuk E$target")
+                    val source = play.sources.firstOrNull { it.url.isNotBlank() }
+                        ?: error("Server tidak memberi stream")
+                    streamUrl = source.url
+                    streamCookie = source.headers.entries.joinToString("; ") { "${it.key}=${it.value}" }
+                    subtitles = source.subtitles.map { MovieBoxSubtitle(lanName = it.label, url = it.url) }
+                    selectedSubtitle = null
+                    cues = emptyList()
+                }.onFailure { loadError = it.message ?: "Gagal memuat episode" }
+            }
+        }
+    }
+
+    LaunchedEffect(currentEp) { autoNext = true }
+
+    // Auto-next a couple of seconds before the episode ends.
+    LaunchedEffect(controller) {
+        snapshotFlow { controller.state.positionMs to controller.state.durationMs }
+            .collect { (position, duration) ->
+                if (!autoNext || duration <= 0) return@collect
+                if (position >= duration - 2_000) {
+                    val next = request.episodeNumbers.filter { it > currentEp }.minOrNull() ?: return@collect
+                    goToEpisode(next)
+                }
+            }
     }
 
     LaunchedEffect(controller) {
@@ -415,7 +458,7 @@ fun PlayerScreen(
             val streamInfo = streams.firstOrNull { it.url == streamUrl }
             Text(
                 text = listOfNotNull(
-                    "S${request.se}E${request.ep}",
+                    "S${currentSe}E${currentEp}",
                     streamInfo?.label,
                     streamInfo?.codecName?.takeIf { it.isNotBlank() }?.uppercase(),
                     controller.state.videoSize.takeIf { it.isNotBlank() },
@@ -482,20 +525,28 @@ fun PlayerScreen(
             }
 
             Spacer(Modifier.height(Spacing.md))
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                DarkPill("Lock") {
-                    locked = true
-                    controller.state.gesturesEnabled = false
+            val introStart = request.introStartSec
+            val introEnd = request.introEndSec
+            val inIntro = introStart != null && introEnd != null &&
+                controller.state.positionMs in (introStart * 1000L)..(introEnd * 1000L)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                item {
+                    DarkPill("Lock") {
+                        locked = true
+                        controller.state.gesturesEnabled = false
+                    }
                 }
-                val introStart = request.introStartSec
-                val introEnd = request.introEndSec
-                if (introStart != null && introEnd != null &&
-                    controller.state.positionMs in (introStart * 1000L)..(introEnd * 1000L)
-                ) {
-                    DarkPill("Lewati intro") { controller.seekTo(introEnd * 1000L) }
+                if (prevEpisode != null) {
+                    item { DarkPill("‹ Prev") { goToEpisode(prevEpisode) } }
+                }
+                if (nextEpisode != null) {
+                    item { DarkPill("Next ›") { goToEpisode(nextEpisode) } }
+                    item {
+                        ChoicePill("Auto next", selected = autoNext) { autoNext = !autoNext }
+                    }
+                }
+                if (inIntro && introEnd != null) {
+                    item { DarkPill("Lewati intro") { controller.seekTo(introEnd * 1000L) } }
                 }
             }
 
