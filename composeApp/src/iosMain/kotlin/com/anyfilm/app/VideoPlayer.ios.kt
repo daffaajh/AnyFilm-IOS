@@ -260,14 +260,16 @@ private fun layoutSubtitleLabel(label: UILabel, overlay: UIView) {
         // Before the first layout pass the overlay has no size. Starting from a
         // zero-width frame at minus the bottom margin, the flexible autoresizing
         // mask stretches it into a full-width band at the bottom of the overlay.
-        label.frame = CGRectMake(0.0, -SUBTITLE_BOTTOM_MARGIN, 0.0, SUBTITLE_HEIGHT)
+        label.setFrame(CGRectMake(0.0, -SUBTITLE_BOTTOM_MARGIN, 0.0, SUBTITLE_HEIGHT))
         return
     }
-    label.frame = CGRectMake(
-        SUBTITLE_INSET,
-        height - SUBTITLE_BOTTOM_MARGIN,
-        width - 2 * SUBTITLE_INSET,
-        SUBTITLE_HEIGHT,
+    label.setFrame(
+        CGRectMake(
+            SUBTITLE_INSET,
+            height - SUBTITLE_BOTTOM_MARGIN,
+            width - 2 * SUBTITLE_INSET,
+            SUBTITLE_HEIGHT,
+        ),
     )
 }
 

@@ -6,6 +6,6 @@ import platform.AVFoundation.tracksWithMediaType
 import platform.Foundation.NSURL
 
 actual fun downloadedFileHasVideo(path: String): Boolean? {
-    val asset = AVURLAsset(NSURL.fileURLWithPath(path), emptyMap<Any, Any>())
+    val asset = AVURLAsset(NSURL.fileURLWithPath(path), emptyMap<Any?, Any>())
     return asset.tracksWithMediaType(AVMediaTypeVideo).isNotEmpty()
 }
