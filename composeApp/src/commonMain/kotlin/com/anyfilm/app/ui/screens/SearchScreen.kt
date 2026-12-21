@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -24,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.anyfilm.app.data.ArchiveApi
 import com.anyfilm.app.data.Movie
@@ -38,10 +41,29 @@ import com.anyfilm.app.theme.TextHeadline
 import com.anyfilm.app.theme.TextSecondary
 import com.anyfilm.app.ui.components.ErrorBlock
 import com.anyfilm.app.ui.components.LoadingBlock
+import com.anyfilm.app.ui.components.MiniPill
 import com.anyfilm.app.ui.components.NetworkImage
 import com.anyfilm.app.ui.components.SectionEyebrow
 import com.anyfilm.app.ui.components.TopicRow
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+
+/**
+ * Dedupes by provider+id and floats the closest title matches first:
+ * exact → prefix → contains → rest, newer releases first inside each bucket.
+ */
+internal fun rankSearchResults(query: String, items: List<Movie>): List<Movie> {
+    val q = query.trim().lowercase()
+    val distinct = items.distinctBy { "${it.provider}:${it.id}" }
+    if (q.isEmpty()) return distinct
+    return distinct.sortedWith(
+        compareByDescending<Movie> { it.title.trim().lowercase() == q }
+            .thenByDescending { it.title.lowercase().startsWith(q) }
+            .thenByDescending { it.title.lowercase().contains(q) }
+            .thenBy { it.title.length }
+            .thenByDescending { it.year?.toIntOrNull() ?: 0 },
+    )
+}
 
 @Composable
 fun SearchScreen(
@@ -65,26 +87,30 @@ fun SearchScreen(
         delay(450)
         loading = true
         error = null
-        val archiveResult = runCatching { ArchiveApi.search(query) }
-        val movieBoxResult = runCatching { SharedMovieBoxClient.searchMovies(query) }
-        val archive = archiveResult.getOrDefault(emptyList())
-        val movieBox = movieBoxResult.getOrDefault(emptyList())
-        results = archive + movieBox
-        if (archive.isEmpty() && movieBox.isEmpty()) {
-            error = when {
-                archiveResult.isFailure && movieBoxResult.isFailure ->
-                    archiveResult.exceptionOrNull()?.message ?: "Network error"
-                else -> "No results for \"$query\""
-            }
+        // Old keystrokes must not overwrite newer ones: let cancellation propagate.
+        val archive = try {
+            ArchiveApi.search(query)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            emptyList()
         }
+        val movieBox = try {
+            SharedMovieBoxClient.searchMovies(query)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            emptyList()
+        }
+        results = rankSearchResults(query, archive + movieBox)
+        if (results.isEmpty()) error = "No results for \"$query\""
         loading = false
     }
 
     Column(
         modifier
             .fillMaxSize()
-            .background(CanvasDark)
-            .verticalScroll(rememberScrollState()),
+            .background(CanvasDark),
     ) {
         Row(
             modifier = Modifier
@@ -124,7 +150,11 @@ fun SearchScreen(
 
         when {
             query.length < 2 -> {
-                Column(Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.lg)) {
+                Column(
+                    Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = Spacing.lg, vertical = Spacing.lg),
+                ) {
                     SectionEyebrow("Trending")
                     Spacer(Modifier.height(Spacing.md))
                     TopicRow(TrendingTopics)
@@ -133,30 +163,64 @@ fun SearchScreen(
 
             loading -> LoadingBlock()
             error != null -> ErrorBlock(error!!) { reload++ }
-            results.isEmpty() -> LoadingBlock(label = "No results")
-            else -> results.forEach { item ->
+            else -> {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onOpen(item) }
-                        .padding(horizontal = Spacing.lg, vertical = Spacing.md),
+                        .padding(horizontal = Spacing.lg, vertical = Spacing.sm),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    NetworkImage(
-                        url = item.posterUrl,
-                        modifier = Modifier.width(56.dp).height(80.dp),
-                        contentDescription = item.title,
+                    Text(
+                        text = "${results.size} results",
+                        style = EditorialType.caption,
+                        color = TextSecondary,
                     )
-                    Spacer(Modifier.width(Spacing.md))
-                    Column(Modifier.weight(1f)) {
-                        Text(item.title, style = EditorialType.headlineSm, color = TextHeadline)
-                        Spacer(Modifier.height(Spacing.xxs))
-                        Text(item.year ?: "", style = EditorialType.caption, color = TextSecondary)
-                    }
-                    Text("›", style = EditorialType.headlineSm, color = TextSecondary)
                 }
-                HorizontalDivider(color = HairlineDark)
+                LazyColumn(Modifier.weight(1f)) {
+                    items(results, key = { "${it.provider}:${it.id}" }) { item ->
+                        SearchResultRow(item) { onOpen(item) }
+                        HorizontalDivider(color = HairlineDark)
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun SearchResultRow(item: Movie, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = Spacing.lg, vertical = Spacing.md),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        NetworkImage(
+            url = item.posterUrl,
+            modifier = Modifier.width(56.dp).height(80.dp),
+            contentDescription = item.title,
+        )
+        Spacer(Modifier.width(Spacing.md))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = item.title,
+                style = EditorialType.headlineSm,
+                color = TextHeadline,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(Spacing.xxs))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = item.year ?: "—",
+                    style = EditorialType.caption,
+                    color = TextSecondary,
+                )
+                Spacer(Modifier.width(Spacing.sm))
+                MiniPill(item.provider.name)
+            }
+        }
+        Text("›", style = EditorialType.headlineSm, color = TextSecondary)
     }
 }

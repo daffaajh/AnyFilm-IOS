@@ -3,6 +3,7 @@ package com.anyfilm.app.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -21,6 +22,7 @@ import androidx.compose.ui.Modifier
 import com.anyfilm.app.data.ArchiveApi
 import com.anyfilm.app.data.Movie
 import com.anyfilm.app.data.TrendingTopics
+import com.anyfilm.app.data.provider.MovieBoxSection
 import com.anyfilm.app.data.provider.SharedMovieBoxClient
 import com.anyfilm.app.theme.CanvasDark
 import com.anyfilm.app.theme.Spacing
@@ -29,10 +31,12 @@ import com.anyfilm.app.ui.components.ErrorBlock
 import com.anyfilm.app.ui.components.LeadStory
 import com.anyfilm.app.ui.components.LoadingBlock
 import com.anyfilm.app.ui.components.Masthead
-import com.anyfilm.app.ui.components.MostPopularRow
 import com.anyfilm.app.ui.components.PosterCard
 import com.anyfilm.app.ui.components.SectionEyebrow
 import com.anyfilm.app.ui.components.TrendingStrip
+
+/** Tabs on the MovieBox BFF: 2 = film, 5 = serial, 8 = anime, 29 = Indonesia. */
+private val HomeTabs = listOf(2, 5, 8, 29)
 
 @Composable
 fun HomeScreen(
@@ -40,8 +44,8 @@ fun HomeScreen(
     onOpen: (Movie) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    var movies by remember { mutableStateOf<List<Movie>>(emptyList()) }
-    var movieBox by remember { mutableStateOf<List<Movie>>(emptyList()) }
+    var archive by remember { mutableStateOf<List<Movie>>(emptyList()) }
+    var sections by remember { mutableStateOf<List<MovieBoxSection>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
@@ -49,11 +53,29 @@ fun HomeScreen(
     LaunchedEffect(reload) {
         loading = true
         error = null
-        runCatching { ArchiveApi.home() }
-            .onSuccess { movies = it }
-            .onFailure { error = it.message ?: "Network error" }
-        runCatching { SharedMovieBoxClient.trendingMovies() }
-            .onSuccess { movieBox = it }
+        val archiveResult = runCatching { ArchiveApi.home() }
+        archive = archiveResult.getOrDefault(emptyList())
+
+        val collected = mutableListOf<MovieBoxSection>()
+        var movieBoxError: Throwable? = null
+        for (tab in HomeTabs) {
+            runCatching { SharedMovieBoxClient.homeSections(tab) }
+                .onSuccess { rows ->
+                    rows.forEach { section ->
+                        if (collected.none { it.title.equals(section.title, ignoreCase = true) }) {
+                            collected.add(section)
+                        }
+                    }
+                }
+                .onFailure { movieBoxError = it }
+        }
+        sections = collected
+
+        if (archive.isEmpty() && collected.isEmpty()) {
+            error = movieBoxError?.message
+                ?: archiveResult.exceptionOrNull()?.message
+                ?: "Network error"
+        }
         loading = false
     }
 
@@ -65,67 +87,68 @@ fun HomeScreen(
     ) {
         Masthead(onSearch = onSearch)
         TrendingStrip(TrendingTopics)
-        BreakingBand("Public-domain films from the Internet Archive")
+        BreakingBand("Film Indonesia, drama Korea, anime & film publik Internet Archive")
 
-        Column(Modifier.padding(horizontal = Spacing.lg)) {
-            when {
-                loading -> LoadingBlock()
-                error != null -> ErrorBlock(error!!) { reload++ }
-                movies.isEmpty() -> LoadingBlock(label = "No titles found")
-                else -> {
-                    val featured = movies.first()
-                    Spacer(Modifier.height(Spacing.xl))
-                    LeadStory(
-                        title = featured.title,
-                        meta = featured.year ?: "Feature film",
-                        imageUrl = featured.posterUrl,
-                        onClick = { onOpen(featured) },
-                    )
+        when {
+            loading -> LoadingBlock()
+            error != null -> ErrorBlock(error!!) { reload++ }
+            else -> {
+                val lead = sections.firstOrNull()?.movies?.firstOrNull()
+                if (lead != null) {
+                    Column(Modifier.padding(horizontal = Spacing.lg)) {
+                        Spacer(Modifier.height(Spacing.xl))
+                        LeadStory(
+                            title = lead.title,
+                            meta = listOfNotNull(lead.year, "MovieBox").joinToString(" · "),
+                            imageUrl = lead.posterUrl,
+                            onClick = { onOpen(lead) },
+                        )
+                    }
+                }
 
-                    Spacer(Modifier.height(Spacing.xxl))
-                    SectionEyebrow("Must Watch")
-                    Spacer(Modifier.height(Spacing.lg))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
-                        items(movies) { item ->
+                sections.take(10).forEach { section ->
+                    Column(Modifier.padding(horizontal = Spacing.lg)) {
+                        Spacer(Modifier.height(Spacing.xxl))
+                        SectionEyebrow(section.title)
+                        Spacer(Modifier.height(Spacing.lg))
+                    }
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.md),
+                        contentPadding = PaddingValues(horizontal = Spacing.lg),
+                    ) {
+                        items(section.movies, key = { it.id }) { item ->
                             PosterCard(
                                 title = item.title,
-                                meta = item.year ?: "",
+                                meta = item.year ?: "MovieBox",
                                 posterUrl = item.posterUrl,
                                 onClick = { onOpen(item) },
                             )
                         }
                     }
+                }
 
-                    if (movieBox.isNotEmpty()) {
+                if (archive.isNotEmpty()) {
+                    Column(Modifier.padding(horizontal = Spacing.lg)) {
                         Spacer(Modifier.height(Spacing.xxl))
-                        SectionEyebrow("MovieBox")
+                        SectionEyebrow("Internet Archive")
                         Spacer(Modifier.height(Spacing.lg))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
-                            items(movieBox) { item ->
-                                PosterCard(
-                                    title = item.title,
-                                    meta = item.year ?: "",
-                                    posterUrl = item.posterUrl,
-                                    onClick = { onOpen(item) },
-                                )
-                            }
+                    }
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.md),
+                        contentPadding = PaddingValues(horizontal = Spacing.lg),
+                    ) {
+                        items(archive.take(20), key = { it.id }) { item ->
+                            PosterCard(
+                                title = item.title,
+                                meta = item.year ?: "Public domain",
+                                posterUrl = item.posterUrl,
+                                onClick = { onOpen(item) },
+                            )
                         }
                     }
-
-                    Spacer(Modifier.height(Spacing.xxl))
-                    SectionEyebrow("Most Popular")
-                    Spacer(Modifier.height(Spacing.sm))
-                    movies.take(6).forEachIndexed { index, item ->
-                        MostPopularRow(
-                            rank = index + 1,
-                            title = item.title,
-                            meta = item.year ?: "Feature film",
-                            onClick = { onOpen(item) },
-                        )
-                    }
-
-                    Spacer(Modifier.height(Spacing.huge))
                 }
+
+                Spacer(Modifier.height(Spacing.huge))
             }
         }
     }

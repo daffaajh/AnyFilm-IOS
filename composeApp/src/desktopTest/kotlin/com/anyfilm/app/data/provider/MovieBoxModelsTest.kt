@@ -76,6 +76,44 @@ class MovieBoxModelsTest {
     }
 
     @Test
+    fun normalizesPosterAndTitleAndDropsInvalidItems() {
+        val raw = """
+            {"code":0,"data":{"items":[
+              {"subjectId":"1","title":"Alpha","cover":{"url":"https://x/a.jpg"}},
+              {"subjectId":"2","name":"Beta","poster":"//x/b.jpg"},
+              {"title":"No id","cover":"https://x/c.jpg"},
+              {"subjectId":"3","title":"No poster"}
+            ]}}
+        """.trimIndent()
+
+        val movies = parseMovieBoxPage(raw)
+        assertEquals(2, movies.size)
+        assertEquals("Alpha", movies[0].title)
+        assertEquals("Beta", movies[1].title)
+        assertEquals("https://x/b.jpg", movies[1].posterUrl)
+    }
+
+    @Test
+    fun parsesHomeFeedRows() {
+        val raw = """
+            {"code":0,"data":{"items":[
+              {"type":"BANNER","title":"Banner","subjects":[]},
+              {"type":"SUBJECTS_MOVIE","title":"Film Terbaru","subjects":[
+                 {"subjectId":"10","title":"One","cover":{"url":"https://x/1.jpg"},"releaseDate":"2026-01-02"},
+                 {"subjectId":"11","title":"Two","poster":{"url":"https://x/2.jpg"}}
+              ]},
+              {"type":"SUBJECTS_MOVIE","title":"Empty","subjects":[]}
+            ]}}
+        """.trimIndent()
+
+        val sections = parseMovieBoxSections(raw)
+        assertEquals(1, sections.size)
+        assertEquals("Film Terbaru", sections[0].title)
+        assertEquals(listOf("One", "Two"), sections[0].movies.map { it.title })
+        assertEquals("2026", sections[0].movies[0].year)
+    }
+
+    @Test
     fun dedupeSuffixesRepeatedLanguages() {
         val input = listOf(
             MovieBoxSubtitle("en", "English", "https://a/1.srt"),

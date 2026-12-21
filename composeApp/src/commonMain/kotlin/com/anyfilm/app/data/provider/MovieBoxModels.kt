@@ -28,41 +28,116 @@ data class MovieBoxData(
 @Serializable
 data class MovieBoxSubject(
     val subjectId: String = "",
+    @SerialName("id") val id: String = "",
     val title: String = "",
+    val name: String = "",
     val description: String = "",
     val releaseDate: String = "",
+    val year: String = "",
     val genre: String = "",
     val countryName: String? = null,
     @SerialName("imdbRatingValue") val imdbRating: String = "",
     val cover: JsonElement? = null,
-)
+    val poster: JsonElement? = null,
+    val horizontalPoster: JsonElement? = null,
+    val horizontalCover: JsonElement? = null,
+    val banner: JsonElement? = null,
+    val image: JsonElement? = null,
+) {
+    val mediaId: String get() = subjectId.ifBlank { id }
+
+    val displayTitle: String get() = title.ifBlank { name }
+
+    /** Poster preference mirrors the Android client: poster → cover → wide art. */
+    val posterUrl: String get() = poster.imageUrl()
+        ?: cover.imageUrl()
+        ?: horizontalPoster.imageUrl()
+        ?: horizontalCover.imageUrl()
+        ?: banner.imageUrl()
+        ?: image.imageUrl()
+        ?: ""
+}
 
 private val json = Json { ignoreUnknownKeys = true }
 
-private fun JsonElement?.imageUrl(): String? = when (this) {
-    is JsonPrimitive -> content.takeIf { it.isNotBlank() }
-    is JsonObject -> (this["url"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
-    else -> null
+private fun JsonElement?.imageUrl(): String? {
+    val raw = when (this) {
+        is JsonPrimitive -> content
+        is JsonObject -> (this["url"] ?: this["webpUrl"] ?: this["thumbUrl"])
+            ?.let { (it as? JsonPrimitive)?.content }
+        else -> null
+    }?.trim().orEmpty()
+    if (raw.isEmpty() || raw == "null") return null
+    return if (raw.startsWith("//")) "https:$raw" else raw
 }
 
-fun MovieBoxSubject.toMovie(): Movie = Movie(
-    id = subjectId,
-    title = title.ifBlank { "Untitled" },
-    year = releaseDate.take(4).takeIf { it.isNotBlank() },
-    posterUrl = cover.imageUrl() ?: "",
-    provider = Provider.MovieBox,
-)
+/** Normalizes one list entry (flat or wrapped in `{"subject": {...}}`), or null when unusable. */
+fun parseMovieBoxSubject(element: JsonElement): MovieBoxSubject? {
+    val obj = element as? JsonObject ?: return null
+    val subjectElement = obj["subject"] ?: obj
+    return runCatching { json.decodeFromJsonElement<MovieBoxSubject>(subjectElement) }.getOrNull()
+}
+
+/** Drops entries without an id or poster and normalizes title/year fields. */
+fun MovieBoxSubject.toMovie(): Movie? {
+    val id = mediaId
+    if (id.isBlank()) return null
+    val poster = posterUrl
+    if (poster.isBlank()) return null
+    val yearValue = releaseDate.ifBlank { year }.trim()
+    return Movie(
+        id = id,
+        title = displayTitle.ifBlank { "Untitled" },
+        year = yearValue.take(4).takeIf { it.isNotBlank() && it != "null" },
+        posterUrl = poster,
+        provider = Provider.MovieBox,
+    )
+}
 
 fun parseMovieBoxPage(raw: String): List<Movie> = try {
     val page = json.decodeFromString<MovieBoxPage>(raw)
-    page.data?.items?.mapNotNull { element ->
-        val obj = element as? JsonObject ?: return@mapNotNull null
-        val subjectElement = obj["subject"] ?: obj
-        runCatching { json.decodeFromJsonElement<MovieBoxSubject>(subjectElement).toMovie() }
-            .getOrNull()
-    } ?: emptyList()
+    page.data?.items?.mapNotNull { parseMovieBoxSubject(it)?.toMovie() } ?: emptyList()
 } catch (_: Exception) {
     emptyList()
+}
+
+/** One row of the MovieBox home feed (`home/v2/get-list`). */
+data class MovieBoxSection(
+    val title: String,
+    val movies: List<Movie>,
+)
+
+private fun JsonElement.textValue(): String? = when (this) {
+    is JsonPrimitive -> content.takeIf { it.isNotBlank() && it != "null" }
+    is JsonObject -> sequenceOf("text", "title", "name")
+        .mapNotNull { key -> (this[key] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() } }
+        .firstOrNull()
+    else -> null
+}
+
+/**
+ * Parses a home feed (`tab-operating`): `data.items[]` rows, each with a title and a
+ * `subjects[]` list. Banners, filters and other non-subject rows are skipped.
+ */
+fun parseMovieBoxSections(raw: String): List<MovieBoxSection> {
+    val root = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return emptyList()
+    val data = root["data"] as? JsonObject ?: root
+    val rows = data["items"] as? JsonArray ?: data["sections"] as? JsonArray ?: return emptyList()
+    return rows.mapNotNull { element ->
+        val obj = element as? JsonObject ?: return@mapNotNull null
+        val type = (obj["type"] as? JsonPrimitive)?.content.orEmpty()
+        if (type == "BANNER" || type == "FILTER") return@mapNotNull null
+        val title = sequenceOf("title", "name", "sectionName", "rowType")
+            .mapNotNull { key -> obj[key]?.textValue()?.trim()?.takeIf { it.isNotEmpty() } }
+            .firstOrNull()
+            ?: return@mapNotNull null
+        val items = sequenceOf("subjects", "items", "list", "movieList")
+            .mapNotNull { key -> (obj[key] as? JsonArray)?.takeIf { it.isNotEmpty() } }
+            .firstOrNull()
+            ?: JsonArray(emptyList())
+        val movies = items.mapNotNull { parseMovieBoxSubject(it)?.toMovie() }.distinctBy { it.id }
+        if (movies.isEmpty()) null else MovieBoxSection(title, movies)
+    }
 }
 
 @Serializable

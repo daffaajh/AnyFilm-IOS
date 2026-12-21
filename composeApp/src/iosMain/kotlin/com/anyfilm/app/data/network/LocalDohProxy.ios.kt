@@ -156,14 +156,19 @@ class LocalDohProxy(private val provider: DohProvider = DohProvider.Cloudflare) 
         fd
     }
 
-    private suspend fun pipe(from: Int, to: Int) = withContext(Dispatchers.IO) {
+    private suspend fun pipe(from: Int, to: Int, alsoClose: Int) = withContext(Dispatchers.IO) {
         val chunk = ByteArray(8192)
-        while (true) {
-            val n = chunk.usePinned { pinned ->
-                read(from, pinned.addressOf(0), chunk.size.convert())
+        try {
+            while (true) {
+                val n = chunk.usePinned { pinned ->
+                    read(from, pinned.addressOf(0), chunk.size.convert())
+                }
+                if (n <= 0) break
+                writeAll(to, chunk.copyOf(n.toInt()))
             }
-            if (n <= 0) break
-            writeAll(to, chunk.copyOf(n.toInt()))
+        } finally {
+            // Half-close: unblock the sibling direction instead of leaking fds/threads.
+            runCatching { close(alsoClose) }
         }
     }
 
@@ -193,8 +198,8 @@ class LocalDohProxy(private val provider: DohProvider = DohProvider.Cloudflare) 
 
             writeAll(clientFd, "HTTP/1.1 200 Connection Established\r\n\r\n".encodeToByteArray())
 
-            val up = scope?.launch { pipe(clientFd, upstream) }
-            val down = scope?.launch { pipe(upstream, clientFd) }
+            val up = scope?.launch { pipe(clientFd, upstream, alsoClose = upstream) }
+            val down = scope?.launch { pipe(upstream, clientFd, alsoClose = clientFd) }
             listOfNotNull(up, down).joinAll()
         } catch (_: Exception) {
             // tunnel closed

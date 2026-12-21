@@ -44,6 +44,7 @@ class MovieBoxClient(private val region: String = "ID") {
         const val RESOURCE_ENDPOINT = "/wefeed-mobile-bff/subject-api/resource/v2"
         const val EXT_CAPTIONS_ENDPOINT = "/wefeed-mobile-bff/subject-api/get-ext-captions"
         const val STREAM_CAPTIONS_ENDPOINT = "/wefeed-mobile-bff/subject-api/get-stream-captions"
+        const val TAB_OPERATING_ENDPOINT = "/wefeed-mobile-bff/tab-operating"
 
         val HOSTS = listOf(
             "https://apig.inmoviebox.com",
@@ -128,7 +129,7 @@ class MovieBoxClient(private val region: String = "ID") {
         append("\"net\":\"NETWORK_WIFI\",")
         append("\"region\":\"$region\",")
         append("\"timezone\":\"${timezone()}\",")
-        append("\"sp_code\":\"404\",")
+        append("\"sp_code\":\"51010\",")
         append("\"X-Play-Mode\":\"2\",")
         append("\"X-Client-Build\":\"$clientBuild\"")
         append("}")
@@ -219,6 +220,12 @@ class MovieBoxClient(private val region: String = "ID") {
             } else {
                 headers["X-Client-Status"] = "1"
             }
+            if (region == "ID") {
+                // The BFF geolocates by IP; mirror the Android client's regional spoof (103.10.x.x = ID).
+                headers["X-Forwarded-For"] = "103.10.65.1"
+                headers["X-Real-IP"] = "103.10.65.1"
+                headers["CF-Connecting-IP"] = "103.10.65.1"
+            }
 
             val response: HttpResponse = try {
                 if (method == "POST") {
@@ -284,6 +291,16 @@ class MovieBoxClient(private val region: String = "ID") {
     suspend fun trendingMovies(): List<Movie> = parseMovieBoxPage(trending())
 
     suspend fun searchMovies(keyword: String): List<Movie> = parseMovieBoxPage(search(keyword))
+
+    /** Category rows: 2 = movies, 5 = series, 8 = anime, 29 = Indonesia (same ids as Android). */
+    suspend fun tabOperating(tabId: Int = 2, page: Int = 1, pageSize: Int = 50): String =
+        getJson(
+            TAB_OPERATING_ENDPOINT,
+            mapOf("tabId" to tabId.toString(), "page" to page.toString(), "pageSize" to pageSize.toString()),
+        )
+
+    suspend fun homeSections(tabId: Int = 2): List<MovieBoxSection> =
+        parseMovieBoxSections(tabOperating(tabId))
 
     suspend fun detail(subjectId: String): String =
         getJson(DETAIL_ENDPOINT, mapOf("subjectId" to subjectId))

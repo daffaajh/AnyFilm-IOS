@@ -14,9 +14,14 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import com.anyfilm.app.data.ArchiveApi
 import com.anyfilm.app.theme.SurfaceHigher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** Platform image decode (skiko on iOS and desktop). */
 expect fun decodeImage(bytes: ByteArray): ImageBitmap?
+
+/** URL-keyed bitmap cache shared by all posters. */
+private val imageCache = mutableMapOf<String, ImageBitmap>()
 
 @Composable
 fun NetworkImage(
@@ -25,9 +30,20 @@ fun NetworkImage(
     contentDescription: String? = null,
     contentScale: ContentScale = ContentScale.Crop,
 ) {
-    var bitmap by remember(url) { mutableStateOf<ImageBitmap?>(null) }
+    var bitmap by remember(url) { mutableStateOf(imageCache[url]) }
     LaunchedEffect(url) {
-        bitmap = runCatching { decodeImage(ArchiveApi.imageBytes(url)) }.getOrNull()
+        if (imageCache[url] != null) {
+            bitmap = imageCache[url]
+            return@LaunchedEffect
+        }
+        // Fetch + decode off the main thread to avoid stalls and watchdog kills.
+        val decoded = withContext(Dispatchers.Default) {
+            runCatching { decodeImage(ArchiveApi.imageBytes(url)) }.getOrNull()
+        }
+        if (decoded != null) {
+            imageCache[url] = decoded
+            bitmap = decoded
+        }
     }
     val loaded = bitmap
     if (loaded != null) {
