@@ -35,7 +35,13 @@ actual fun rememberPlayerController(url: String, headers: Map<String, String>): 
     remember(url, headers) { DesktopPlayerController() }
 
 @Composable
-actual fun VideoPlayer(url: String, modifier: Modifier, controller: PlayerController?) {
+actual fun VideoPlayer(
+    url: String,
+    modifier: Modifier,
+    controller: PlayerController?,
+    subtitleText: String?,
+) {
+    // No real playback on desktop, so there is no video to overlay subtitles on.
     Box(modifier.background(Graphite), contentAlignment = Alignment.Center) {
         Text(
             text = "Video playback is available on iOS only.\n$url",

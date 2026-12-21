@@ -111,6 +111,38 @@ fun ProfileScreen(
         // ── Riwayat ───────────────────────────────────────────────────────
         SmallSectionLabel("Riwayat")
         SettingRow("Lanjutkan menonton", "${history.size} judul")
+        history.take(3).forEach { item ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Spacing.lg, vertical = Spacing.md),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = item.title,
+                        style = EditorialType.headlineSm,
+                        color = TextHeadline,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${item.episodeLabel} · ${item.positionLabel}",
+                        style = EditorialType.caption,
+                        color = TextSecondary,
+                    )
+                }
+                Text(
+                    text = "✕",
+                    style = EditorialType.bodySm,
+                    color = TextSecondary,
+                    modifier = Modifier
+                        .clickable { WatchHistory.remove(item.key) }
+                        .padding(horizontal = Spacing.xs, vertical = Spacing.sm),
+                )
+            }
+            HorizontalDivider(color = HairlineDark)
+        }
         if (history.isNotEmpty()) {
             ActionRow("Hapus riwayat") { WatchHistory.clear() }
         }

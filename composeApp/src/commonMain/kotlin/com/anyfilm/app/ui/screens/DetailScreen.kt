@@ -46,6 +46,7 @@ import com.anyfilm.app.data.download.DownloadStore
 import com.anyfilm.app.data.mediaHeaders
 import com.anyfilm.app.data.provider.MovieBoxDetailExtras
 import com.anyfilm.app.data.provider.MovieBoxSeason
+import com.anyfilm.app.data.provider.MovieBoxSubtitle
 import com.anyfilm.app.data.provider.PlayStream
 import com.anyfilm.app.data.provider.MovieBoxWebClient
 import com.anyfilm.app.data.provider.ResourceItem
@@ -97,6 +98,12 @@ fun DetailScreen(
     var downloadIndex by remember(movie.id) { mutableStateOf(0) }
     var showDownloadSheet by remember(movie.id) { mutableStateOf(false) }
     var resolvingDownload by remember(movie.id) { mutableStateOf(false) }
+    var downloadSeason by remember(movie.id) { mutableStateOf(1) }
+    var downloadEpisode by remember(movie.id) { mutableStateOf(1) }
+    var downloadSubjectId by remember(movie.id) { mutableStateOf(movie.id) }
+    var downloadResourceId by remember(movie.id) { mutableStateOf<String?>(null) }
+    var downloadSubtitles by remember(movie.id) { mutableStateOf<List<MovieBoxSubtitle>>(emptyList()) }
+    var downloadSubtitle by remember(movie.id) { mutableStateOf<MovieBoxSubtitle?>(null) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(movie.id, activeSubjectId, reload) {
@@ -199,35 +206,33 @@ fun DetailScreen(
         posterUrl = movie.posterUrl,
     )
 
-    /** Fresh streams for the exact season/episode (mirror fallback included). */
-    suspend fun resolve(se: Int, ep: Int): ResolvedMedia? {
+    /**
+     * Fresh streams for the exact season/episode. Order: mobile BFF → public web
+     * contract → resource mirror (mirrors can be previews/audio-only).
+     */
+    suspend fun resolve(
+        se: Int,
+        ep: Int,
+        subjectId: String = activeSubjectId,
+        resourceId: String? = activeResourceId,
+    ): ResolvedMedia? {
         if (movie.provider != Provider.MovieBox) {
             val url = detail?.streamUrl ?: return null
             return ResolvedMedia(url, "", emptyList(), null)
         }
-        val rid = activeResourceId ?: return null
+        val rid = resourceId ?: return null
         val client = SharedMovieBoxClient
         val list = client.playStreams(
-            activeSubjectId,
+            subjectId,
             rid,
             se = if (isSeries) se else 0,
             ep = if (isSeries) ep else 0,
         ).playableStreams()
-        // Movies have no seasons: resource/v2 must not receive se/ep filters.
-        val mirror = if (list.isEmpty()) {
-            client.resourceMirrors(
-                activeSubjectId,
-                se = if (isSeries) se else 0,
-                ep = if (isSeries) ep else 0,
-            ).firstOrNull()
-        } else {
-            null
-        }
-        // Last resort: the public web contract (full MP4 streams + captions).
-        val web = if (list.isEmpty() && mirror == null) {
+
+        val web = if (list.isEmpty()) {
             runCatching {
                 SharedMovieBoxWebClient.resolvePlay(
-                    subjectId = activeSubjectId,
+                    subjectId = subjectId,
                     title = movie.title,
                     detailUrl = extras?.detailUrl,
                     se = if (isSeries) se else 0,
@@ -247,10 +252,54 @@ fun DetailScreen(
                 signCookie = MovieBoxWebClient.WEB_MEDIA_COOKIE,
             )
         } ?: emptyList()
+
+        // Movies have no seasons: resource/v2 must not receive se/ep filters.
+        val mirror = if (list.isEmpty() && webStreams.isEmpty()) {
+            client.resourceMirrors(
+                subjectId,
+                se = if (isSeries) se else 0,
+                ep = if (isSeries) ep else 0,
+            ).firstOrNull()
+        } else {
+            null
+        }
+
         val stream = list.firstOrNull() ?: webStreams.firstOrNull()
         val url = stream?.url ?: mirror?.playUrl ?: return null
         val cookie = stream?.signCookie?.takeIf { it.isNotBlank() } ?: mirror?.signCookie.orEmpty()
         return ResolvedMedia(url, cookie, list + webStreams, mirror)
+    }
+
+    /** (Re)loads the download sheet for an exact season/episode/audio choice. */
+    fun loadDownloadOptions(se: Int, ep: Int, subjectId: String, resourceId: String?) {
+        scope.launch {
+            resolvingDownload = true
+            playError = null
+            var rid = resourceId
+            if (rid == null) {
+                rid = runCatching { SharedMovieBoxClient.detailExtras(subjectId).resourceId }.getOrNull()
+            }
+            downloadResourceId = rid
+            val media = if (rid != null) resolve(se, ep, subjectId, rid) else null
+            downloadOptions = media
+            downloadIndex = 0
+            downloadSubtitles = if (rid != null) {
+                runCatching {
+                    SharedMovieBoxClient.subtitleTracks(
+                        subjectId = subjectId,
+                        resourceId = rid,
+                        se = if (isSeries) se else 0,
+                        ep = if (isSeries) ep else 0,
+                        streamId = media?.streams?.firstOrNull()?.streamKey,
+                    )
+                }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            downloadSubtitle = null
+            if (media == null) playError = "Tidak ada stream untuk di-download."
+            resolvingDownload = false
+        }
     }
 
     fun play(se: Int, ep: Int) {
@@ -333,18 +382,12 @@ fun DetailScreen(
                         }
                         DarkPill(downloadLabel) {
                             if (currentJob?.status != DownloadStatus.Running && !resolvingDownload) {
-                                scope.launch {
-                                    resolvingDownload = true
-                                    val resolved = resolve(activeSeason, selectedEpisode)
-                                    resolvingDownload = false
-                                    if (resolved == null) {
-                                        playError = "Tidak ada stream untuk di-download."
-                                    } else {
-                                        downloadOptions = resolved
-                                        downloadIndex = 0
-                                        showDownloadSheet = true
-                                    }
-                                }
+                                downloadSeason = activeSeason
+                                downloadEpisode = selectedEpisode
+                                downloadSubjectId = activeSubjectId
+                                downloadResourceId = activeResourceId
+                                showDownloadSheet = true
+                                loadDownloadOptions(downloadSeason, downloadEpisode, downloadSubjectId, downloadResourceId)
                             }
                         }
                     }
@@ -370,14 +413,80 @@ fun DetailScreen(
                             )
                         }
                         Spacer(Modifier.height(Spacing.md))
-                        Text(movie.title, style = EditorialType.headlineSm, color = TextHeadline)
-                        Spacer(Modifier.height(Spacing.sm))
+                        Text(
+                            text = if (isSeries) {
+                                "${movie.title} · S${downloadSeason}E$downloadEpisode"
+                            } else {
+                                movie.title
+                            },
+                            style = EditorialType.headlineSm,
+                            color = TextHeadline,
+                        )
+                        if (resolvingDownload) {
+                            Spacer(Modifier.height(Spacing.sm))
+                            Text("Memuat pilihan…", style = EditorialType.caption, color = TextSecondary)
+                        }
+
+                        if (seasons.size > 1) {
+                            PickerLabel("Season")
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                                items(seasons) { season ->
+                                    ChoicePill("S${season.se}", selected = season.se == downloadSeason) {
+                                        downloadSeason = season.se
+                                        downloadEpisode = 1
+                                        loadDownloadOptions(downloadSeason, downloadEpisode, downloadSubjectId, downloadResourceId)
+                                    }
+                                }
+                            }
+                        }
+                        val downloadEpisodeCount = episodeCountFor(seasons, downloadSeason)
+                        if (downloadEpisodeCount > 0) {
+                            PickerLabel("Episode")
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                                items((1..downloadEpisodeCount.coerceAtMost(100)).toList()) { episode ->
+                                    ChoicePill("E$episode", selected = episode == downloadEpisode) {
+                                        downloadEpisode = episode
+                                        loadDownloadOptions(downloadSeason, downloadEpisode, downloadSubjectId, downloadResourceId)
+                                    }
+                                }
+                            }
+                        }
+                        if (dubChoices.size > 1) {
+                            PickerLabel("Audio")
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                                items(dubChoices) { dub ->
+                                    ChoicePill(dub.label, selected = dub.subjectId == downloadSubjectId) {
+                                        downloadSubjectId = dub.subjectId
+                                        downloadResourceId = null
+                                        loadDownloadOptions(downloadSeason, downloadEpisode, dub.subjectId, null)
+                                    }
+                                }
+                            }
+                        }
+
+                        PickerLabel("Resolusi")
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                             itemsIndexed(choices) { index, option ->
                                 ChoicePill(
                                     text = option.label + if (option.sizeBytes > 0) " · ${formatBytes(option.sizeBytes)}" else "",
                                     selected = index == downloadIndex,
                                 ) { downloadIndex = index }
+                            }
+                        }
+
+                        if (downloadSubtitles.isNotEmpty()) {
+                            PickerLabel("Subtitle")
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                                item {
+                                    ChoicePill("None", selected = downloadSubtitle == null) {
+                                        downloadSubtitle = null
+                                    }
+                                }
+                                items(downloadSubtitles, key = { it.url }) { subtitle ->
+                                    ChoicePill(subtitle.label, selected = downloadSubtitle?.url == subtitle.url) {
+                                        downloadSubtitle = subtitle
+                                    }
+                                }
                             }
                         }
                         Spacer(Modifier.height(Spacing.md))
@@ -398,11 +507,17 @@ fun DetailScreen(
                         Spacer(Modifier.height(Spacing.md))
                         DarkPill("Download") {
                             val target = choices.getOrNull(downloadIndex) ?: return@DarkPill
+                            val title = if (isSeries) {
+                                "${movie.title} S${downloadSeason}E$downloadEpisode"
+                            } else {
+                                movie.title
+                            }
                             downloadJob = DownloadStore.start(
-                                title = movie.title,
+                                title = title,
                                 url = target.url,
                                 headers = mediaHeaders(target.cookie),
-                                key = "$activeSubjectId-S${activeSeason}E$selectedEpisode",
+                                key = "$downloadSubjectId-S${downloadSeason}E$downloadEpisode",
+                                subtitleUrl = downloadSubtitle?.url,
                             )
                             showDownloadSheet = false
                             onGoDownloads()
@@ -539,9 +654,23 @@ private data class DownloadOption(
 private fun episodeCountFor(seasons: List<MovieBoxSeason>, season: Int): Int =
     seasons.firstOrNull { it.se == season }?.maxEp ?: 0
 
+/** Small uppercase label above a picker row inside the download sheet. */
+@Composable
+private fun PickerLabel(text: String) {
+    Spacer(Modifier.height(Spacing.md))
+    Text(text.uppercase(), style = EditorialType.labelBlack, color = TextSecondary)
+    Spacer(Modifier.height(Spacing.xs))
+}
+
 private fun downloadChoices(media: ResolvedMedia): List<DownloadOption> {
     // HLS playlists cannot be saved as one file: only progressive streams are offered.
-    val fromStreams = media.streams.filterNot { it.isAdaptive }.map { stream ->
+    // Highest resolution first (a download is not bound to AVPlayer's codec limits).
+    val fromStreams = media.streams.filterNot { it.isAdaptive }
+        .sortedWith(
+            compareByDescending<PlayStream> { it.resolution }
+                .thenByDescending { if (it.isH264) 1 else 0 },
+        )
+        .map { stream ->
         DownloadOption(
             label = stream.label + if (!stream.isH264 && stream.codecName.isNotBlank()) {
                 " ${stream.codecName.uppercase()}"

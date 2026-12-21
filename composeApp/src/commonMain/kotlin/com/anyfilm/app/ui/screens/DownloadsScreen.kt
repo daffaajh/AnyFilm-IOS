@@ -46,7 +46,7 @@ import com.anyfilm.app.ui.formatEta
 
 @Composable
 fun DownloadsScreen(
-    onPlay: (String, String) -> Unit,
+    onPlay: (DownloadEntry) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     LaunchedEffect(Unit) { DownloadStore.load() }
@@ -105,7 +105,7 @@ fun DownloadsScreen(
                 items(entries, key = { it.fileName }) { entry ->
                     DownloadedRow(
                         entry = entry,
-                        onPlay = { onPlay(entry.title, DownloadStore.pathOf(entry)) },
+                        onPlay = { onPlay(entry) },
                         onDelete = { deleteTarget = entry },
                     )
                     HorizontalDivider(color = HairlineDark)

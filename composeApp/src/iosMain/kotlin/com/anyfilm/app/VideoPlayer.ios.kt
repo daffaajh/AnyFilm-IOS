@@ -33,12 +33,20 @@ import platform.AVFoundation.seekToTime
 import platform.AVFAudio.AVAudioSession
 import platform.AVFAudio.AVAudioSessionCategoryPlayback
 import platform.AVKit.AVPlayerViewController
+import platform.CoreGraphics.CGRectMake
 import platform.CoreGraphics.CGSizeMake
 import platform.CoreMedia.CMTimeGetSeconds
 import platform.CoreMedia.CMTimeMakeWithSeconds
 import platform.Foundation.NSSelectorFromString
 import platform.Foundation.NSURL
+import platform.UIKit.NSTextAlignmentCenter
+import platform.UIKit.UIColor
+import platform.UIKit.UIFont
+import platform.UIKit.UILabel
 import platform.UIKit.UITapGestureRecognizer
+import platform.UIKit.UIView
+import platform.UIKit.UIViewAutoresizingFlexibleTopMargin
+import platform.UIKit.UIViewAutoresizingFlexibleWidth
 import platform.darwin.NSObject
 
 private fun mediaUrl(url: String): NSURL = when {
@@ -222,8 +230,58 @@ private class DoubleTapTarget(private val controller: PlayerController) : NSObje
     }
 }
 
+/** Tag used to find the subtitle label again from the UIKitViewController blocks. */
+private const val SUBTITLE_LABEL_TAG = 4242L
+
+private const val SUBTITLE_INSET = 16.0
+private const val SUBTITLE_BOTTOM_MARGIN = 120.0
+private const val SUBTITLE_HEIGHT = 100.0
+
+/**
+ * Subtitle label hosted inside AVPlayerViewController's contentOverlayView.
+ * That overlay sits above the video surface and is kept by AVKit across the
+ * fullscreen transition, unlike a Compose Text drawn on top of the interop view.
+ */
+private fun createSubtitleLabel(): UILabel = UILabel().apply {
+    tag = SUBTITLE_LABEL_TAG
+    textColor = UIColor.whiteColor
+    font = UIFont.boldSystemFontOfSize(17.0)
+    numberOfLines = 0
+    textAlignment = NSTextAlignmentCenter
+    backgroundColor = UIColor.blackColor.colorWithAlphaComponent(0.55)
+    autoresizingMask = UIViewAutoresizingFlexibleWidth or UIViewAutoresizingFlexibleTopMargin
+    hidden = true
+}
+
+/** Keeps the label anchored to the lower area of [overlay] as the player resizes. */
+private fun layoutSubtitleLabel(label: UILabel, overlay: UIView) {
+    val (width, height) = overlay.bounds.useContents { size.width to size.height }
+    if (width <= 0.0 || height <= 0.0) {
+        // Before the first layout pass the overlay has no size. Starting from a
+        // zero-width frame at minus the bottom margin, the flexible autoresizing
+        // mask stretches it into a full-width band at the bottom of the overlay.
+        label.frame = CGRectMake(0.0, -SUBTITLE_BOTTOM_MARGIN, 0.0, SUBTITLE_HEIGHT)
+        return
+    }
+    label.frame = CGRectMake(
+        SUBTITLE_INSET,
+        height - SUBTITLE_BOTTOM_MARGIN,
+        width - 2 * SUBTITLE_INSET,
+        SUBTITLE_HEIGHT,
+    )
+}
+
+/** Subtitle label previously installed in this controller's overlay, if any. */
+private fun AVPlayerViewController.subtitleLabel(): UILabel? =
+    contentOverlayView?.viewWithTag(SUBTITLE_LABEL_TAG) as? UILabel
+
 @Composable
-actual fun VideoPlayer(url: String, modifier: Modifier, controller: PlayerController?) {
+actual fun VideoPlayer(
+    url: String,
+    modifier: Modifier,
+    controller: PlayerController?,
+    subtitleText: String?,
+) {
     val iosController = controller as? IosPlayerController
     // Standalone preview player used only when no controller is supplied.
     val fallbackPlayer = if (iosController == null) {
@@ -249,6 +307,19 @@ actual fun VideoPlayer(url: String, modifier: Modifier, controller: PlayerContro
                 this.player = player
                 showsPlaybackControls = true
                 allowsPictureInPicturePlayback = true
+
+                // contentOverlayView only exists once the controller's view is
+                // loaded; it is the layer AVKit keeps above the video in fullscreen.
+                val overlay = contentOverlayView ?: run {
+                    view.layoutIfNeeded()
+                    contentOverlayView
+                }
+                if (overlay != null) {
+                    val label = createSubtitleLabel()
+                    layoutSubtitleLabel(label, overlay)
+                    overlay.addSubview(label)
+                }
+
                 if (gestureTarget != null) {
                     val recognizer = UITapGestureRecognizer(
                         target = gestureTarget,
@@ -263,6 +334,15 @@ actual fun VideoPlayer(url: String, modifier: Modifier, controller: PlayerContro
         modifier = modifier,
         update = { controller ->
             controller.player = player
+            controller.contentOverlayView?.let { overlay ->
+                val label = controller.subtitleLabel() ?: createSubtitleLabel().also {
+                    layoutSubtitleLabel(it, overlay)
+                    overlay.addSubview(it)
+                }
+                label.text = subtitleText
+                label.hidden = subtitleText.isNullOrBlank()
+                layoutSubtitleLabel(label, overlay)
+            }
         },
         onRelease = { controller ->
             controller.player = null

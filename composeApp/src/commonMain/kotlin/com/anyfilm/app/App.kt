@@ -84,7 +84,17 @@ fun App() {
                     )
 
                     Route.Downloads -> DownloadsScreen(
-                        onPlay = { title, path -> push(Route.Player(PlaybackRequest(title, path))) },
+                        onPlay = { entry ->
+                            push(
+                                Route.Player(
+                                    PlaybackRequest(
+                                        title = entry.title,
+                                        streamUrl = DownloadStore.pathOf(entry),
+                                        localSubtitleFile = entry.subtitleFileName,
+                                    ),
+                                ),
+                            )
+                        },
                     )
 
                     Route.Profile -> ProfileScreen(onOpenDownloads = { push(Route.Downloads) })

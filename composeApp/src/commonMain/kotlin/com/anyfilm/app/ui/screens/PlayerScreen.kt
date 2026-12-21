@@ -42,8 +42,10 @@ import com.anyfilm.app.data.PlaybackRequest
 import com.anyfilm.app.data.Provider
 import com.anyfilm.app.data.WatchEntry
 import com.anyfilm.app.data.WatchHistory
+import com.anyfilm.app.data.download.PlatformFiles
 import com.anyfilm.app.data.mediaHeaders
 import com.anyfilm.app.data.network.isCellularNetwork
+import com.anyfilm.app.data.provider.HlsVariant
 import com.anyfilm.app.data.provider.MovieBoxDetailExtras
 import com.anyfilm.app.data.provider.MovieBoxDub
 import com.anyfilm.app.data.provider.MovieBoxSubtitle
@@ -53,6 +55,7 @@ import com.anyfilm.app.data.provider.SharedMovieBoxWebClient
 import com.anyfilm.app.data.provider.autoStream
 import com.anyfilm.app.data.provider.dedupeSubtitles
 import com.anyfilm.app.data.provider.parseCaptions
+import com.anyfilm.app.data.provider.parseHlsVariants
 import com.anyfilm.app.data.provider.parsePlayInfo
 import com.anyfilm.app.data.provider.parsePlaySubtitles
 import com.anyfilm.app.data.provider.playableStreams
@@ -92,7 +95,14 @@ fun PlayerScreen(
     var streams by remember(request) { mutableStateOf<List<PlayStream>>(emptyList()) }
     var subtitles by remember(request) { mutableStateOf<List<MovieBoxSubtitle>>(emptyList()) }
     var selectedSubtitle by remember(request) { mutableStateOf<MovieBoxSubtitle?>(null) }
-    var cues by remember(request) { mutableStateOf<List<SubtitleCue>>(emptyList()) }
+    val localSubtitleCues = remember(request) {
+        request.localSubtitleFile
+            .takeIf { it.isNotBlank() }
+            ?.let { PlatformFiles.readText(it) }
+            ?.let { parseSubtitleCues(it) }
+            .orEmpty()
+    }
+    var cues by remember(request) { mutableStateOf(localSubtitleCues) }
     var activeSubjectId by remember(request) { mutableStateOf(request.subjectId) }
     var activeResourceId by remember(request) { mutableStateOf(request.resourceId) }
     var dubs by remember(request) { mutableStateOf(request.dubs) }
@@ -104,6 +114,8 @@ fun PlayerScreen(
     }
     var reload by remember(request) { mutableStateOf(0) }
     var autoQuality by remember(request) { mutableStateOf(true) }
+    var hlsVariants by remember(request) { mutableStateOf<List<HlsVariant>>(emptyList()) }
+    var preferredHeight by remember(request) { mutableStateOf(0) }
     val cellular = remember { isCellularNetwork() }
     val scope = rememberCoroutineScope()
 
@@ -144,6 +156,14 @@ fun PlayerScreen(
                 streamCookie = chosen.signCookie.ifBlank { request.cookie }
                 // Cap adaptive (HLS) playback to the Auto network budget.
                 controller.setPreferredResolution(if (autoQuality) (if (cellular) 480 else 720) else chosen.resolution)
+                if (chosen.isAdaptive) {
+                    val playlist = runCatching {
+                        client.fetchText(chosen.url, mediaHeaders(chosen.signCookie.ifBlank { request.cookie }))
+                    }.getOrNull()
+                    hlsVariants = playlist?.let { parseHlsVariants(it, chosen.url) } ?: emptyList()
+                } else {
+                    hlsVariants = emptyList()
+                }
             } else {
                 // Only DASH/placeholder streams: fall back to the resource mirrors.
                 val mirror = client.resourceMirrors(subjectId, se = se, ep = ep).firstOrNull()
@@ -300,19 +320,9 @@ fun PlayerScreen(
                 url = streamUrl,
                 modifier = Modifier.fillMaxSize(),
                 controller = controller,
+                // Rendered natively inside AVKit so it also survives fullscreen.
+                subtitleText = cues.cueAt(controller.state.positionMs)?.text,
             )
-            cues.cueAt(controller.state.positionMs)?.let { cue ->
-                Text(
-                    text = cue.text,
-                    style = EditorialType.body,
-                    color = Color.White,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(horizontal = Spacing.lg, vertical = Spacing.xxl)
-                        .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(4.dp))
-                        .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
-                )
-            }
             controller.state.gestureLabel?.let { label ->
                 Text(
                     text = label,
@@ -342,7 +352,8 @@ fun PlayerScreen(
                     streamInfo?.label,
                     streamInfo?.codecName?.takeIf { it.isNotBlank() }?.uppercase(),
                     controller.state.videoSize.takeIf { it.isNotBlank() },
-                    selectedSubtitle?.let { "Sub ${it.label}" },
+                    selectedSubtitle?.let { "Sub ${it.label}" }
+                        ?: "Sub Offline".takeIf { request.localSubtitleFile.isNotBlank() },
                 ).joinToString(" · "),
                 style = EditorialType.caption,
                 color = TextSecondary,
@@ -455,6 +466,26 @@ fun PlayerScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            if (hlsVariants.isNotEmpty()) {
+                Spacer(Modifier.height(Spacing.lg))
+                SectionEyebrow("Resolusi")
+                Spacer(Modifier.height(Spacing.md))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                    item {
+                        ChoicePill("Auto", selected = preferredHeight == 0) {
+                            preferredHeight = 0
+                            controller.setPreferredResolution(if (cellular) 480 else 720)
+                        }
+                    }
+                    items(hlsVariants, key = { it.height }) { variant ->
+                        ChoicePill("${variant.height}p", selected = preferredHeight == variant.height) {
+                            preferredHeight = variant.height
+                            controller.setPreferredResolution(variant.height)
                         }
                     }
                 }

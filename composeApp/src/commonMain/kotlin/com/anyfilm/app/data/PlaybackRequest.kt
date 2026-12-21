@@ -22,4 +22,6 @@ data class PlaybackRequest(
     /** Stream sign cookie / Referer bundle used for CDN playback and downloads. */
     val cookie: String = "",
     val posterUrl: String = "",
+    /** Sidecar subtitle file in app storage (offline playback). */
+    val localSubtitleFile: String = "",
 )

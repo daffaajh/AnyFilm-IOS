@@ -8,6 +8,9 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import com.anyfilm.app.data.Notifications
 import com.anyfilm.app.data.network.createHttpClient
 import io.ktor.client.HttpClient
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.statement.bodyAsText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +30,8 @@ data class DownloadEntry(
     val title: String,
     val fileName: String,
     val sizeBytes: Long = 0,
+    /** Sidecar subtitle saved next to the video, if one was selected. */
+    val subtitleFileName: String = "",
 )
 
 enum class DownloadStatus { Queued, Running, Paused, Failed, Completed }
@@ -39,6 +44,7 @@ class DownloadJob internal constructor(
     val url: String,
     val headers: Map<String, String>,
     val key: String = "",
+    val subtitleUrl: String? = null,
 ) {
     var progress by mutableStateOf(0f)
         internal set
@@ -174,6 +180,7 @@ object DownloadStore {
         url: String,
         headers: Map<String, String> = emptyMap(),
         key: String = "",
+        subtitleUrl: String? = null,
     ): DownloadJob {
         val fileName = downloadFileName(title, url, key)
         active.firstOrNull { it.fileName == fileName && it.status != DownloadStatus.Completed }?.let { return it }
@@ -187,7 +194,7 @@ object DownloadStore {
         }
 
         counter += 1
-        val job = DownloadJob("dl-$counter", title, fileName, url, headers, key)
+        val job = DownloadJob("dl-$counter", title, fileName, url, headers, key, subtitleUrl)
         job.status = DownloadStatus.Queued
         active.add(job)
         persistJobs()
@@ -312,12 +319,18 @@ object DownloadStore {
         val backgroundTask = PlatformBackground.beginTask("AnyFilm download")
         try {
             job.transferWithRetry()
+            // Refuse audio-only / broken files instead of marking them as a film.
+            if (downloadedFileHasVideo(pathOf(job)) == false) {
+                PlatformFiles.delete(job.fileName)
+                throw IllegalStateException("File hasil download tidak berisi video")
+            }
+            val subtitleFileName = job.subtitleUrl?.takeIf { it.isNotBlank() }?.let { saveSubtitle(job, it) }.orEmpty()
             withContext(NonCancellable) {
                 job.status = DownloadStatus.Completed
                 job.progress = 1f
                 job.speedBytesPerSec = 0
                 entries.removeAll { it.fileName == job.fileName }
-                entries.add(DownloadEntry(job.title, job.fileName, job.bytesReceived))
+                entries.add(DownloadEntry(job.title, job.fileName, job.bytesReceived, subtitleFileName))
                 persistIndex()
                 active.remove(job)
                 persistJobs()
@@ -337,6 +350,21 @@ object DownloadStore {
             PlatformBackground.endTask(backgroundTask)
         }
     }
+
+    /** Saves the chosen subtitle next to the video so offline playback can use it. */
+    private suspend fun saveSubtitle(job: DownloadJob, subtitleUrl: String): String = runCatching {
+        val text = client.get(subtitleUrl) {
+            job.headers.forEach { (key, value) -> header(key, value) }
+        }.bodyAsText()
+        val extension = when {
+            subtitleUrl.contains(".vtt", ignoreCase = true) -> ".vtt"
+            subtitleUrl.contains(".ass", ignoreCase = true) -> ".ass"
+            else -> ".srt"
+        }
+        val name = job.fileName.removeSuffix(".mp4") + extension
+        PlatformFiles.writeTextAtomic(name, text)
+        name
+    }.getOrDefault("")
 
     private fun settlePaused(job: DownloadJob) {
         if (!job.pauseRequested || job.cancelRequested) return

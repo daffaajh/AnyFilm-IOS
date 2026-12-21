@@ -44,7 +44,8 @@ data class WatchEntry(
 object WatchHistory {
     private const val FILE = "watch-history.json"
     private const val MAX_ENTRIES = 100
-    private const val MIN_POSITION_MS = 5_000L
+    private const val MIN_SAVED_POSITION_MS = 1_000L
+    private const val MIN_RESUME_MS = 5_000L
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -68,13 +69,13 @@ object WatchHistory {
     }
 
     fun resumeFor(mediaId: String, se: Int, ep: Int): WatchEntry? =
-        entries.firstOrNull { it.key == keyOf(mediaId, se, ep) }
+        entries.firstOrNull { it.key == keyOf(mediaId, se, ep) && it.positionMs >= MIN_RESUME_MS }
 
     /** Upserts a position; finished titles (>=95%) are dropped instead of resumed. */
     fun save(entry: WatchEntry) {
         entries.removeAll { it.key == entry.key }
         val finished = entry.durationMs > 0 && entry.positionMs >= entry.durationMs * 95 / 100
-        if (!finished && entry.positionMs >= MIN_POSITION_MS) {
+        if (!finished && entry.positionMs >= MIN_SAVED_POSITION_MS) {
             entries.add(
                 0,
                 entry.copy(updatedAt = Clock.System.now().toEpochMilliseconds()),

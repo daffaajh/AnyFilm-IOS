@@ -9,7 +9,16 @@ import androidx.compose.ui.Modifier
  * Desktop: placeholder (playback is only implemented for iOS in this port).
  *
  * When a [controller] is supplied the player is driven by it, so common code can
- * seek/play/pause and overlay subtitles on top of the video.
+ * seek/play/pause.
+ *
+ * [subtitleText] is the subtitle currently active. Platforms that own a native
+ * video surface render it inside their player (iOS draws it in AVKit's overlay),
+ * so it stays visible in fullscreen; the desktop preview ignores it.
  */
 @Composable
-expect fun VideoPlayer(url: String, modifier: Modifier, controller: PlayerController? = null)
+expect fun VideoPlayer(
+    url: String,
+    modifier: Modifier,
+    controller: PlayerController? = null,
+    subtitleText: String? = null,
+)
