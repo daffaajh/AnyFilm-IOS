@@ -68,6 +68,8 @@ the `.ipa` in **eSign**, signing with your Apple ID and installing (free IDs exp
 
 ## Codebase size (Dec 2026)
 
+**Total: 100 files · 10,004 lines** (source, tests, docs and config).
+
 | Scope | Files | Lines |
 |---|---|---|
 | Kotlin | 86 | 9,328 |
@@ -79,10 +81,6 @@ the `.ipa` in **eSign**, signing with your Apple ID and installing (free IDs exp
 - Remote: `https://github.com/daffaajh/AnyFilm-IOS`
 - CI: GitHub Actions (`macos-15` IPA + simulator smoke, `ubuntu-latest` offline JVM tests)
 - Docs: `HANDOFF.md` (full context), `AGENTS.md` (agent instructions), `DESIGN.md` (design system)
-
-## Contributors
-
-- **daffaajh** ([@daffaajh](https://github.com/daffaajh)) — sole contributor
 
 ## Disclaimer
 
