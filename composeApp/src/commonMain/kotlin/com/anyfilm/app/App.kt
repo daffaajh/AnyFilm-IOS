@@ -71,6 +71,7 @@ fun App() {
                         onBack = pop,
                         onPlay = { push(Route.Player(it)) },
                         onOpen = { push(Route.Detail(it)) },
+                        onGoDownloads = { push(Route.Downloads) },
                     )
 
                     is Route.Player -> PlayerScreen(

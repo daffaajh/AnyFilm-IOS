@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
@@ -57,6 +58,8 @@ import com.anyfilm.app.ui.components.LoadingBlock
 import com.anyfilm.app.ui.components.MediaThumb
 import com.anyfilm.app.ui.components.PosterCard
 import com.anyfilm.app.ui.components.SectionEyebrow
+import com.anyfilm.app.ui.formatBytes
+import com.anyfilm.app.ui.formatEta
 import kotlinx.coroutines.launch
 
 @Composable
@@ -65,6 +68,7 @@ fun DetailScreen(
     onBack: () -> Unit,
     onPlay: (PlaybackRequest) -> Unit,
     onOpen: (Movie) -> Unit,
+    onGoDownloads: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var detail by remember(movie.id) { mutableStateOf<MovieDetail?>(null) }
@@ -81,6 +85,10 @@ fun DetailScreen(
     var activeSeason by remember(movie.id) { mutableStateOf(1) }
     var playError by remember(movie.id) { mutableStateOf<String?>(null) }
     var downloadJob by remember(movie.id) { mutableStateOf<DownloadJob?>(null) }
+    var downloadOptions by remember(movie.id) { mutableStateOf<ResolvedMedia?>(null) }
+    var downloadIndex by remember(movie.id) { mutableStateOf(0) }
+    var showDownloadSheet by remember(movie.id) { mutableStateOf(false) }
+    var resolvingDownload by remember(movie.id) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(movie.id, activeSubjectId, reload) {
@@ -171,31 +179,45 @@ fun DetailScreen(
         cookie = cookie,
     )
 
-    /** Fresh stream URL for the exact season/episode (mirror fallback included). */
-    suspend fun resolve(se: Int, ep: Int): Pair<String, String>? {
+    /** Fresh streams for the exact season/episode (mirror fallback included). */
+    suspend fun resolve(se: Int, ep: Int): ResolvedMedia? {
         if (movie.provider != Provider.MovieBox) {
             val url = detail?.streamUrl ?: return null
-            return url to ""
+            return ResolvedMedia(url, "", emptyList(), null)
         }
         val rid = activeResourceId ?: return null
+        val series = seasons.isNotEmpty()
         val client = SharedMovieBoxClient
         val list = client.playStreams(activeSubjectId, rid, se = se, ep = ep).playableStreams()
-        val mirror = if (list.isEmpty()) client.resourceMirrors(activeSubjectId, se = se, ep = ep).firstOrNull() else null
+        // Movies have no seasons: resource/v2 must not receive se/ep filters.
+        val mirror = if (list.isEmpty()) {
+            client.resourceMirrors(
+                activeSubjectId,
+                se = if (series) se else 0,
+                ep = if (series) ep else 0,
+            ).firstOrNull()
+        } else {
+            null
+        }
         val stream = list.firstOrNull()
         val url = stream?.url ?: mirror?.playUrl ?: return null
         val cookie = stream?.signCookie?.takeIf { it.isNotBlank() } ?: mirror?.signCookie.orEmpty()
-        return url to cookie
+        return ResolvedMedia(url, cookie, list, mirror)
     }
 
     fun play(se: Int, ep: Int) {
         scope.launch {
             val resolved = resolve(se, ep)
             if (resolved == null) {
-                playError = "Tidak ada stream untuk S${se}E$ep. Coba server atau audio lain."
+                playError = if (seasons.isEmpty()) {
+                    "Tidak ada stream untuk judul ini. Coba server atau audio lain."
+                } else {
+                    "Tidak ada stream untuk S${se}E$ep. Coba server atau audio lain."
+                }
                 return@launch
             }
             playError = null
-            onPlay(request(se, ep, resolved.first, resolved.second))
+            onPlay(request(se, ep, resolved.url, resolved.cookie))
         }
     }
 
@@ -251,23 +273,24 @@ fun DetailScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
                         DarkPill("Play") { play(activeSeason, 1) }
                         val downloadLabel = when {
+                            resolvingDownload -> "Menyiapkan…"
                             currentJob?.status == DownloadStatus.Running -> "Downloading ${(currentJob.progress * 100).toInt()}%"
                             currentJob?.status == DownloadStatus.Failed -> "Retry download"
                             downloaded -> "Saved ✓"
                             else -> "Download"
                         }
                         DarkPill(downloadLabel) {
-                            if (currentJob?.status != DownloadStatus.Running) {
+                            if (currentJob?.status != DownloadStatus.Running && !resolvingDownload) {
                                 scope.launch {
+                                    resolvingDownload = true
                                     val resolved = resolve(activeSeason, 1)
+                                    resolvingDownload = false
                                     if (resolved == null) {
                                         playError = "Tidak ada stream untuk di-download."
                                     } else {
-                                        downloadJob = DownloadStore.start(
-                                            title = movie.title,
-                                            url = resolved.first,
-                                            headers = mediaHeaders(resolved.second),
-                                        )
+                                        downloadOptions = resolved
+                                        downloadIndex = 0
+                                        showDownloadSheet = true
                                     }
                                 }
                             }
@@ -276,6 +299,60 @@ fun DetailScreen(
                     currentJob?.takeIf { it.status == DownloadStatus.Failed }?.error?.let { message ->
                         Spacer(Modifier.height(Spacing.xs))
                         Text(message, style = EditorialType.caption, color = TextSecondary)
+                    }
+
+                    if (showDownloadSheet && downloadOptions != null) {
+                        val choices = downloadChoices(downloadOptions!!)
+                        val selected = choices.getOrNull(downloadIndex)
+                        Spacer(Modifier.height(Spacing.lg))
+                        HorizontalDivider(color = HairlineDark)
+                        Spacer(Modifier.height(Spacing.md))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            SectionEyebrow("Download")
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                text = "✕",
+                                style = EditorialType.bodySm,
+                                color = TextSecondary,
+                                modifier = Modifier.clickable { showDownloadSheet = false },
+                            )
+                        }
+                        Spacer(Modifier.height(Spacing.md))
+                        Text(movie.title, style = EditorialType.headlineSm, color = TextHeadline)
+                        Spacer(Modifier.height(Spacing.sm))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                            itemsIndexed(choices) { index, option ->
+                                ChoicePill(
+                                    text = option.label + if (option.sizeBytes > 0) " · ${formatBytes(option.sizeBytes)}" else "",
+                                    selected = index == downloadIndex,
+                                ) { downloadIndex = index }
+                            }
+                        }
+                        Spacer(Modifier.height(Spacing.md))
+                        val speed = currentJob?.speedBytesPerSec?.takeIf { it > 0 } ?: 2_500_000L
+                        Text(
+                            text = when {
+                                selected == null -> "Tidak ada sumber download."
+                                selected.sizeBytes > 0 ->
+                                    "Estimasi ${formatBytes(selected.sizeBytes)} · ± ${formatEta(selected.sizeBytes / speed)} " +
+                                        "(@ ${formatBytes(speed)}/s)"
+                                else -> "Ukuran tidak diketahui · estimasi mengikuti kecepatan jaringan"
+                            },
+                            style = EditorialType.caption,
+                            color = TextSecondary,
+                        )
+                        Spacer(Modifier.height(Spacing.md))
+                        DarkPill("Download") {
+                            val target = choices.getOrNull(downloadIndex) ?: return@DarkPill
+                            downloadJob = DownloadStore.start(
+                                title = movie.title,
+                                url = target.url,
+                                headers = mediaHeaders(target.cookie),
+                            )
+                            showDownloadSheet = false
+                            onGoDownloads()
+                        }
+                        Spacer(Modifier.height(Spacing.md))
                     }
 
                     if (dubChoices.size > 1) {
@@ -372,4 +449,37 @@ fun DetailScreen(
             }
         }
     }
+}
+
+/** Streams resolved for one season/episode, with the mirror fallback kept for downloads. */
+private data class ResolvedMedia(
+    val url: String,
+    val cookie: String,
+    val streams: List<PlayStream>,
+    val mirror: ResourceItem?,
+)
+
+private data class DownloadOption(
+    val label: String,
+    val url: String,
+    val cookie: String,
+    val sizeBytes: Long,
+)
+
+private fun downloadChoices(media: ResolvedMedia): List<DownloadOption> {
+    val fromStreams = media.streams.map { stream ->
+        DownloadOption(
+            label = stream.label + if (!stream.isH264 && stream.codecName.isNotBlank()) {
+                " ${stream.codecName.uppercase()}"
+            } else {
+                ""
+            },
+            url = stream.url,
+            cookie = stream.signCookie,
+            sizeBytes = stream.size.toLongOrNull() ?: 0L,
+        )
+    }
+    if (fromStreams.isNotEmpty()) return fromStreams
+    val mirror = media.mirror ?: return emptyList()
+    return listOf(DownloadOption("Mirror", mirror.playUrl, mirror.signCookie, 0L))
 }

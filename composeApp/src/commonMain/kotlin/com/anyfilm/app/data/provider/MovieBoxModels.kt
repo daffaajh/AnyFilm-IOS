@@ -217,7 +217,7 @@ fun PlayStream.isPlayable(): Boolean {
     return PLACEHOLDER_MARKERS.none { u.contains(it) }
 }
 
-/** Keeps only streams AVPlayer can play, one per quality, best quality first (H.264 preferred). */
+/** Keeps only streams AVPlayer can play, one per quality, best quality first. */
 fun List<PlayStream>.playableStreams(): List<PlayStream> =
     filter { it.isPlayable() }
         .sortedWith(
@@ -225,6 +225,19 @@ fun List<PlayStream>.playableStreams(): List<PlayStream> =
                 .thenByDescending { if (it.isH264) 1 else 0 },
         )
         .distinctBy { it.resolution }
+
+/**
+ * "Auto" quality: conservative cap per network (480p on cellular, 720p on Wi-Fi),
+ * H.264 preferred because HEVC is the usual cause of audio-only playback.
+ */
+fun List<PlayStream>.autoStream(cellular: Boolean): PlayStream? {
+    val cap = if (cellular) 480 else 720
+    val candidates = filter { it.resolution in 1..cap }
+    return candidates.firstOrNull { it.isH264 }
+        ?: candidates.firstOrNull()
+        ?: firstOrNull { it.isH264 }
+        ?: firstOrNull()
+}
 
 fun parsePlayInfo(raw: String): PlayInfoData? = try {
     json.decodeFromString<PlayInfoResponse>(raw).data

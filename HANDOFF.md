@@ -57,10 +57,11 @@ Target iOS **hanya** dideklarasikan saat host macOS, jadi compile iOS terjadi di
 - Download & offline: streaming download dengan progress, library offline (Downloads tab), play file lokal
 - **Subtitle & dubbing picker**: chip Audio (dub) dan Server (resourceDetector) di Detail; picker subtitle + ganti dub + overlay subtitle di Player (overlay tampil di mode embedded; saat fullscreen AVKit yang menutupinya); caption dari play-info, `get-ext-captions`, `get-stream-captions`
 - **Download background**: assertion `beginBackgroundTask` selama transfer + staging file `.part` (lihat batasan di bawah)
-- **Quality switch**: chip kualitas dari stream list, posisi playback dipertahankan saat ganti kualitas
+- **Quality switch + Auto**: chip kualitas dari stream list; Auto membatasi 480p di seluler / 720p di Wi-Fi dan memilih H.264; posisi playback dipertahankan saat ganti kualitas
 - **Season & episode picker**: `season-info/v2` (S1 24 ep, S2 23 ep, S3 12 ep …), Play/Download selalu resolve untuk se/ep aktif
 - **Filter stream tidak bisa diputar**: DASH `.mpd` dan URL placeholder dibuang, fallback ke `resource/v2`
-- **Download manager**: job global (lanjut saat pindah halaman), percent/MB/kecepatan/ETA di halaman Downloads, cancel/retry, header cookie/Referer
+- **Subtitle multi-sumber**: subtitle juga diambil dari stream caption subject dub (English/Indonesian/…), bukan cuma subject yang sedang diputar
+- **Download manager**: sheet pilihan resolusi + ukuran + estimasi waktu, job global (lanjut saat pindah halaman), percent/MB/kecepatan/ETA di halaman Downloads, cancel/retry, header cookie/Referer, tombol delete 2 langkah
 - **AirPlay / cast**: `AVRoutePickerView` native di player
 - **Notifikasi iOS (best effort)**: permission + notifikasi lokal saat download selesai; tombol test di Profile
 - Polish: icon final (AF block), error state + retry di Home/Search/Detail/Player, dokumen ini
@@ -86,7 +87,10 @@ Target iOS **hanya** dideklarasikan saat host macOS, jadi compile iOS terjadi di
 - **Play-info bisa mengembalikan `format: "DASH"` (URL `.mpd`, HEVC)**. AVPlayer tidak bisa memutar MPD → tampilan hitam tanpa gambar/suara tapi jam jalan. Selalu filter `isPlayable()` (`playableStreams()`), lalu fallback ke `resource/v2`.
 - `play-info` stream punya `signCookie` (kadang berisi `Edge-Cache-Cookie=urlprefix=…`). CDN bisa membalas 429 tanpa Referer/cookie → teruskan lewat `mediaHeaders()` ke AVURLAsset (`AVURLAssetHTTPHeaderFieldsKey`) dan ke request download.
 - Stream bisa `format: MP4` + `codecName: h264`/`hevc`, `resolutions: "360,480,720"`, `size`, `duration` (detik), `id`/`streamId` untuk caption.
-- Konfigurasi `AVAudioSession` (category playback + active) perlu dilakukan sebelum playback, kalau tidak AVPlayer bisa memutar video tanpa suara.
+- Konfigurasi `AVAudioSession` (category playback) perlu dilakukan sebelum playback, kalau tidak AVPlayer bisa memutar video tanpa suara.
+- Beberapa judul (contoh: Weak Hero) `play-info`-nya **hanya** DASH → tanpa fallback mirror hasilnya "tidak ada stream".
+- Subtitle sering **hanya** ada di `get-stream-captions` milik subject dub (mis. "Original Audio" punya English/Indonesian/…), jadi subtitle picker harus scan subject aktif + beberapa dub, bukan cuma stream yang sedang diputar.
+- Film biasa tidak punya season: `resource/v2` harus dipanggil tanpa `se`/`epFrom`/`epTo` (kalau dikirim, hasilnya kosong).
 - Home feed memakai `GET /wefeed-mobile-bff/tab-operating?tabId=&page=&pageSize=`: tab 2 film, 5 serial, 8 anime, 29 Indonesia. `POST /home/v2/get-list` di BFF mobile membalas 404.
 - `GET /wefeed-mobile-bff/subject-api/season-info/v2?subjectId=` → `data.seasons[] = {se, maxEp, resolutions:[{resolution, epNum}]}`.
 

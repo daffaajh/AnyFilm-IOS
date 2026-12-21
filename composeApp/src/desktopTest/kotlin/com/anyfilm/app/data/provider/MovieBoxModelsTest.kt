@@ -130,6 +130,18 @@ class MovieBoxModelsTest {
     }
 
     @Test
+    fun autoStreamCapsByNetworkAndPrefersH264() {
+        val streams = listOf(
+            PlayStream(format = "MP4", url = "https://cdn/1080-hevc.mp4", resolutions = "1080", codecName = "hevc"),
+            PlayStream(format = "MP4", url = "https://cdn/720-h264.mp4", resolutions = "720", codecName = "h264"),
+            PlayStream(format = "MP4", url = "https://cdn/480-hevc.mp4", resolutions = "480", codecName = "hevc"),
+        ).playableStreams()
+
+        assertEquals("https://cdn/720-h264.mp4", streams.autoStream(cellular = false)?.url)
+        assertEquals("https://cdn/480-hevc.mp4", streams.autoStream(cellular = true)?.url)
+    }
+
+    @Test
     fun parsesSeasonInfo() {
         val raw = """
             {"code":0,"data":{"seasons":[

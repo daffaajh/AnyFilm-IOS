@@ -17,9 +17,14 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.anyfilm.app.data.download.DownloadEntry
 import com.anyfilm.app.data.download.DownloadJob
 import com.anyfilm.app.data.download.DownloadStatus
 import com.anyfilm.app.data.download.DownloadStore
@@ -31,6 +36,7 @@ import com.anyfilm.app.theme.Spacing
 import com.anyfilm.app.theme.TextHeadline
 import com.anyfilm.app.theme.TextPrimary
 import com.anyfilm.app.theme.TextSecondary
+import com.anyfilm.app.ui.components.ChoicePill
 import com.anyfilm.app.ui.components.DarkPill
 import com.anyfilm.app.ui.components.SectionEyebrow
 import com.anyfilm.app.ui.formatBytes
@@ -55,7 +61,15 @@ fun DownloadsScreen(
             Spacer(Modifier.height(Spacing.xl))
             Text("Downloads", style = EditorialType.headlineLg, color = TextHeadline)
             Spacer(Modifier.height(Spacing.xs))
-            Text("Watch offline, anywhere", style = EditorialType.caption, color = TextSecondary)
+            Text(
+                text = if (entries.isEmpty()) {
+                    "Watch offline, anywhere"
+                } else {
+                    "${entries.size} judul · ${formatBytes(entries.sumOf { it.sizeBytes })} tersimpan"
+                },
+                style = EditorialType.caption,
+                color = TextSecondary,
+            )
             Spacer(Modifier.height(Spacing.xl))
         }
         HorizontalDivider(color = HairlineDark)
@@ -93,35 +107,46 @@ fun DownloadsScreen(
                 Spacer(Modifier.height(Spacing.sm))
             }
             entries.forEach { entry ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = Spacing.lg, vertical = Spacing.md),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(entry.title, style = EditorialType.headlineSm, color = TextHeadline)
-                        Spacer(Modifier.height(Spacing.xxs))
-                        Text(
-                            text = "${formatBytes(entry.sizeBytes)} · offline",
-                            style = EditorialType.caption,
-                            color = TextSecondary,
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm), verticalAlignment = Alignment.CenterVertically) {
-                        DarkPill("Play") { onPlay(entry.title, DownloadStore.pathOf(entry)) }
-                        Text(
-                            text = "✕",
-                            style = EditorialType.bodySm,
-                            color = TextSecondary,
-                            modifier = Modifier.clickable { DownloadStore.delete(entry) },
-                        )
-                    }
-                }
+                DownloadedRow(entry) { onPlay(entry.title, DownloadStore.pathOf(entry)) }
                 HorizontalDivider(color = HairlineDark)
             }
             Spacer(Modifier.height(Spacing.huge))
         }
+    }
+}
+
+@Composable
+private fun DownloadedRow(entry: DownloadEntry, onPlay: () -> Unit) {
+    var confirmDelete by remember(entry.fileName) { mutableStateOf(false) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Spacing.lg, vertical = Spacing.md),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(entry.title, style = EditorialType.headlineSm, color = TextHeadline)
+            Spacer(Modifier.height(Spacing.xxs))
+            Text(
+                text = "${formatBytes(entry.sizeBytes)} · tersimpan offline",
+                style = EditorialType.caption,
+                color = TextSecondary,
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm), verticalAlignment = Alignment.CenterVertically) {
+            DarkPill("Play") { onPlay() }
+            ChoicePill(if (confirmDelete) "Hapus?" else "Delete", selected = confirmDelete) {
+                if (confirmDelete) DownloadStore.delete(entry) else confirmDelete = true
+            }
+        }
+    }
+    if (confirmDelete) {
+        Text(
+            text = "Ketuk Hapus? sekali lagi untuk menghapus file.",
+            style = EditorialType.caption,
+            color = TextSecondary,
+            modifier = Modifier.padding(horizontal = Spacing.lg).padding(bottom = Spacing.sm),
+        )
     }
 }
 

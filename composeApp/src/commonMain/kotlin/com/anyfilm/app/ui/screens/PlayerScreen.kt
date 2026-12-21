@@ -40,12 +40,15 @@ import com.anyfilm.app.data.DubOption
 import com.anyfilm.app.data.PlaybackRequest
 import com.anyfilm.app.data.Provider
 import com.anyfilm.app.data.mediaHeaders
+import com.anyfilm.app.data.network.isCellularNetwork
 import com.anyfilm.app.data.provider.MovieBoxDetailExtras
 import com.anyfilm.app.data.provider.MovieBoxDub
 import com.anyfilm.app.data.provider.MovieBoxSubtitle
 import com.anyfilm.app.data.provider.PlayStream
 import com.anyfilm.app.data.provider.SharedMovieBoxClient
+import com.anyfilm.app.data.provider.autoStream
 import com.anyfilm.app.data.provider.dedupeSubtitles
+import com.anyfilm.app.data.provider.parseCaptions
 import com.anyfilm.app.data.provider.parsePlayInfo
 import com.anyfilm.app.data.provider.playableStreams
 import com.anyfilm.app.data.subtitle.SubtitleCue
@@ -68,6 +71,9 @@ import com.anyfilm.app.ui.components.SectionEyebrow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/** Cached subtitle scans per subject/season/episode so dub switches stay fast. */
+private val subtitleCache = mutableMapOf<String, List<MovieBoxSubtitle>>()
+
 @Composable
 fun PlayerScreen(
     request: PlaybackRequest,
@@ -89,6 +95,8 @@ fun PlayerScreen(
     var loadError by remember(request) { mutableStateOf<String?>(null) }
     var pendingSeekMs by remember(request) { mutableStateOf(0L) }
     var reload by remember(request) { mutableStateOf(0) }
+    var autoQuality by remember(request) { mutableStateOf(true) }
+    val cellular = remember { isCellularNetwork() }
     val scope = rememberCoroutineScope()
 
     // Resolve streams and subtitle tracks for the active subject/resource.
@@ -115,8 +123,12 @@ fun PlayerScreen(
             val info = parsePlayInfo(raw)
             val list = (info?.let { it.streams.ifEmpty { it.streamList } } ?: emptyList()).playableStreams()
             streams = list
+            val auto = list.autoStream(cellular)
             // Keep the URL already playing when it is one of the resolved streams.
-            val chosen = list.firstOrNull { it.url == streamUrl } ?: list.firstOrNull()
+            val chosen = when {
+                autoQuality -> auto ?: list.firstOrNull()
+                else -> list.firstOrNull { it.url == streamUrl } ?: auto ?: list.firstOrNull()
+            }
             if (chosen != null) {
                 if (chosen.url.isNotBlank() && chosen.url != streamUrl) streamUrl = chosen.url
                 streamCookie = chosen.signCookie.ifBlank { request.cookie }
@@ -128,13 +140,39 @@ fun PlayerScreen(
                     streamCookie = mirror.signCookie
                 }
             }
-            val tracks = client.subtitleTracks(
-                subjectId = subjectId,
-                resourceId = rid,
-                streamId = chosen?.streamKey,
-                playInfoRaw = raw,
+            var merged = dedupeSubtitles(
+                client.subtitleTracks(
+                    subjectId = subjectId,
+                    resourceId = rid,
+                    streamId = chosen?.streamKey,
+                    playInfoRaw = raw,
+                ) + (ex?.subtitles ?: emptyList()),
             )
-            subtitles = dedupeSubtitles(tracks + (ex?.subtitles ?: emptyList()))
+            subtitles = merged
+            // Captions often live on the dub subjects' streams (English/Indonesian/…).
+            val dubTargets = dubs
+                .filter { it.subjectId != subjectId }
+                .sortedByDescending { dub -> listOf("sub", "eng", "indo").count { dub.label.contains(it, true) } }
+                .take(4)
+            dubTargets.forEach { dub ->
+                val key = "${dub.subjectId}:${request.se}:${request.ep}"
+                val found = subtitleCache[key] ?: runCatching {
+                    val de = client.detailExtras(dub.subjectId)
+                    val dRid = de.resourceId ?: return@runCatching emptyList()
+                    val dRaw = client.playInfo(dub.subjectId, dRid, se = request.se, ep = request.ep)
+                    val dInfo = parsePlayInfo(dRaw)
+                    val dStreamId = dInfo?.streams?.firstOrNull()?.streamKey
+                    val captions = if (dStreamId != null) {
+                        parseCaptions(client.streamCaptions(dub.subjectId, dStreamId))
+                    } else {
+                        emptyList()
+                    }
+                    (dInfo?.subTitleList ?: emptyList()) + de.subtitles + captions
+                }.getOrDefault(emptyList())
+                subtitleCache[key] = found
+                merged = merged + found
+                subtitles = dedupeSubtitles(merged)
+            }
             status = null
         }.onFailure {
             loadError = it.message ?: "Gagal memuat stream"
@@ -288,9 +326,27 @@ fun PlayerScreen(
                 SectionEyebrow("Quality")
                 Spacer(Modifier.height(Spacing.md))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                    item {
+                        ChoicePill("Auto", selected = autoQuality) {
+                            autoQuality = true
+                            streams.autoStream(cellular)?.let { target ->
+                                if (target.url != streamUrl) {
+                                    pendingSeekMs = controller.state.positionMs
+                                    streamUrl = target.url
+                                    streamCookie = target.signCookie.ifBlank { request.cookie }
+                                }
+                            }
+                        }
+                    }
                     items(streams, key = { it.url }) { stream ->
-                        ChoicePill(stream.label, selected = stream.url == streamUrl) {
+                        val label = stream.label + if (!stream.isH264 && stream.codecName.isNotBlank()) {
+                            " ${stream.codecName.uppercase()}"
+                        } else {
+                            ""
+                        }
+                        ChoicePill(label, selected = !autoQuality && stream.url == streamUrl) {
                             if (stream.url != streamUrl) {
+                                autoQuality = false
                                 pendingSeekMs = controller.state.positionMs
                                 streamUrl = stream.url
                                 streamCookie = stream.signCookie.ifBlank { request.cookie }
