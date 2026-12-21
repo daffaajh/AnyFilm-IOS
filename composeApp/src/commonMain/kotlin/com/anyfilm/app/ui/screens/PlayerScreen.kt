@@ -24,6 +24,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +40,8 @@ import com.anyfilm.app.VideoPlayer
 import com.anyfilm.app.data.DubOption
 import com.anyfilm.app.data.PlaybackRequest
 import com.anyfilm.app.data.Provider
+import com.anyfilm.app.data.WatchEntry
+import com.anyfilm.app.data.WatchHistory
 import com.anyfilm.app.data.mediaHeaders
 import com.anyfilm.app.data.network.isCellularNetwork
 import com.anyfilm.app.data.provider.MovieBoxDetailExtras
@@ -95,7 +98,10 @@ fun PlayerScreen(
     var dubs by remember(request) { mutableStateOf(request.dubs) }
     var status by remember(request) { mutableStateOf<String?>(null) }
     var loadError by remember(request) { mutableStateOf<String?>(null) }
-    var pendingSeekMs by remember(request) { mutableStateOf(0L) }
+    val historyId = request.subjectId ?: request.streamUrl
+    var pendingSeekMs by remember(request) {
+        mutableStateOf(WatchHistory.resumeFor(historyId, request.se, request.ep)?.positionMs ?: 0L)
+    }
     var reload by remember(request) { mutableStateOf(0) }
     var autoQuality by remember(request) { mutableStateOf(true) }
     val cellular = remember { isCellularNetwork() }
@@ -222,14 +228,51 @@ fun PlayerScreen(
         if (controller.state.gestureLabel == label) controller.state.gestureLabel = null
     }
 
-    // Switching quality recreates the native player: resume where we left off.
+    // Switching quality (or resuming from history) needs a seek once the item exists.
     LaunchedEffect(streamUrl) {
         val resumeAt = pendingSeekMs
         if (resumeAt > 0) {
             pendingSeekMs = 0
-            delay(500) // let the new AVPlayer item become ready before seeking
+            delay(1000) // let the new AVPlayer item become ready before seeking
             controller.seekTo(resumeAt)
         }
+    }
+
+    // Persist the playback position for resume / continue watching.
+    fun saveProgress(position: Long, duration: Long) {
+        if (position <= 0) return
+        WatchHistory.save(
+            WatchEntry(
+                key = WatchHistory.keyOf(historyId, request.se, request.ep),
+                title = request.title,
+                subjectId = request.subjectId.orEmpty(),
+                resourceId = request.resourceId,
+                se = request.se,
+                ep = request.ep,
+                isSeries = request.isSeries,
+                positionMs = position,
+                durationMs = duration,
+                posterUrl = request.posterUrl,
+                streamUrl = streamUrl,
+                cookie = streamCookie,
+            ),
+        )
+    }
+
+    LaunchedEffect(controller) {
+        var lastSaved = -1L
+        while (true) {
+            delay(5_000)
+            val position = controller.state.positionMs
+            if (position > 0 && kotlin.math.abs(position - lastSaved) > 2_000) {
+                lastSaved = position
+                saveProgress(position, controller.state.durationMs)
+            }
+        }
+    }
+
+    DisposableEffect(controller) {
+        onDispose { saveProgress(controller.state.positionMs, controller.state.durationMs) }
     }
 
     Column(

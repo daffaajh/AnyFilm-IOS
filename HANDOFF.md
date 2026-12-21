@@ -62,6 +62,7 @@ Target iOS **hanya** dideklarasikan saat host macOS, jadi compile iOS terjadi di
 - **Filter stream tidak bisa diputar**: DASH `.mpd` dan URL placeholder dibuang, fallback ke `resource/v2`
 - **Subtitle multi-sumber**: subtitle juga diambil dari stream caption subject dub (English/Indonesian/…), bukan cuma subject yang sedang diputar
 - **Download manager**: sheet pilihan resolusi + ukuran + estimasi waktu, job global (lanjut saat pindah halaman), antrean 2 paralel, pause/resume/retry/cancel, resume HTTP Range + checkpoint, persist job (restore sebagai Paused), percent/MB/kecepatan/ETA di halaman Downloads, header cookie/Referer, dialog delete
+- **Riwayat & resume**: posisi playback disimpan per judul/season/episode (JSON atomic di Documents), baris "Lanjutkan menonton" di Home, resume otomatis saat Player dibuka, hapus riwayat dari Profile
 - **AirPlay / cast**: `AVRoutePickerView` native di player
 - **Notifikasi iOS (best effort)**: permission + status izin di Profile + banner foreground (AppDelegate Swift) + notifikasi saat download selesai/gagal; tombol test di Profile
 - **UI editorial**: hero 2:3 + skeleton di Home, bottom bar Amber + badge download, Search dengan state terpisah (no-results vs error), Player dengan video pinned, Detail dengan poster 2:3 + grid episode, Profile hub dengan storage & status notifikasi
@@ -148,4 +149,5 @@ Target iOS **hanya** dideklarasikan saat host macOS, jadi compile iOS terjadi di
 - `MediaHeadersTest`: cookie → Referer/Origin/Cookie (offline)
 - `SubtitleParserTest`: SRT + WebVTT → cue (offline)
 - `SearchRankingTest`: dedupe + ranking hasil search (offline)
+- `WatchHistoryTest`: simpan/resume, drop yang sudah selesai atau terlalu awal (offline)
 - `DownloadStoreTest`: unduh live, reject HLS, nama file unik, pause/resume dengan Range 206 (byte-per-byte)

@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anyfilm.app.data.Notifications
+import com.anyfilm.app.data.WatchHistory
 import com.anyfilm.app.data.download.DownloadStore
 import com.anyfilm.app.theme.CanvasDark
 import com.anyfilm.app.theme.EditorialType
@@ -57,6 +58,7 @@ fun ProfileScreen(
     LaunchedEffect(Unit) { DownloadStore.load() }
     val entries = DownloadStore.entries
     val totalBytes = entries.sumOf { it.sizeBytes }
+    val history = WatchHistory.entries
 
     var permissionStatus by remember { mutableStateOf("Memeriksa…") }
     var permissionChecks by remember { mutableStateOf(0) }
@@ -105,6 +107,13 @@ fun ProfileScreen(
         SmallSectionLabel("Offline")
         SettingRow("Downloads", "${entries.size} judul · ${formatBytes(totalBytes)}")
         ActionRow("Buka Downloads", onOpenDownloads)
+
+        // ── Riwayat ───────────────────────────────────────────────────────
+        SmallSectionLabel("Riwayat")
+        SettingRow("Lanjutkan menonton", "${history.size} judul")
+        if (history.isNotEmpty()) {
+            ActionRow("Hapus riwayat") { WatchHistory.clear() }
+        }
 
         // ── Notifikasi ────────────────────────────────────────────────────
         SmallSectionLabel("Notifikasi")

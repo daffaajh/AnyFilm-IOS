@@ -196,6 +196,7 @@ fun DetailScreen(
         isSeries = isSeries,
         dubs = dubChoices,
         cookie = cookie,
+        posterUrl = movie.posterUrl,
     )
 
     /** Fresh streams for the exact season/episode (mirror fallback included). */

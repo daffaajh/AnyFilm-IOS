@@ -10,8 +10,10 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import com.anyfilm.app.data.Movie
-import com.anyfilm.app.data.download.DownloadStore
 import com.anyfilm.app.data.PlaybackRequest
+import com.anyfilm.app.data.Provider
+import com.anyfilm.app.data.WatchHistory
+import com.anyfilm.app.data.download.DownloadStore
 import com.anyfilm.app.theme.AnyFilmTheme
 import com.anyfilm.app.theme.CanvasDark
 import com.anyfilm.app.ui.components.BottomBar
@@ -39,7 +41,10 @@ fun App() {
         val backStack = remember { mutableStateListOf<Route>(Route.Home) }
         val current = backStack.last()
 
-        LaunchedEffect(Unit) { DownloadStore.load() }
+        LaunchedEffect(Unit) {
+            DownloadStore.load()
+            WatchHistory.load()
+        }
 
         val tabIndex = Tabs.indexOfFirst { it::class == current::class }
         val push: (Route) -> Unit = { backStack.add(it) }
@@ -53,6 +58,24 @@ fun App() {
                     Route.Home -> HomeScreen(
                         onSearch = { push(Route.Search) },
                         onOpen = { push(Route.Detail(it)) },
+                        onResume = { entry ->
+                            push(
+                                Route.Player(
+                                    PlaybackRequest(
+                                        title = entry.title,
+                                        streamUrl = entry.streamUrl,
+                                        provider = if (entry.subjectId.isNotBlank()) Provider.MovieBox else Provider.Archive,
+                                        subjectId = entry.subjectId.takeIf { it.isNotBlank() },
+                                        resourceId = entry.resourceId,
+                                        se = entry.se,
+                                        ep = entry.ep,
+                                        isSeries = entry.isSeries,
+                                        cookie = entry.cookie,
+                                        posterUrl = entry.posterUrl,
+                                    ),
+                                ),
+                            )
+                        },
                     )
 
                     Route.Search -> SearchScreen(
@@ -64,7 +87,7 @@ fun App() {
                         onPlay = { title, path -> push(Route.Player(PlaybackRequest(title, path))) },
                     )
 
-                    Route.Profile -> ProfileScreen()
+                    Route.Profile -> ProfileScreen(onOpenDownloads = { push(Route.Downloads) })
 
                     is Route.Detail -> DetailScreen(
                         movie = current.movie,

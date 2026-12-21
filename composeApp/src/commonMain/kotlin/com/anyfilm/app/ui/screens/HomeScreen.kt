@@ -1,37 +1,57 @@
 package com.anyfilm.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import com.anyfilm.app.data.ArchiveApi
 import com.anyfilm.app.data.Movie
 import com.anyfilm.app.data.TrendingTopics
+import com.anyfilm.app.data.WatchEntry
+import com.anyfilm.app.data.WatchHistory
 import com.anyfilm.app.data.provider.MovieBoxSection
 import com.anyfilm.app.data.provider.SharedMovieBoxClient
 import com.anyfilm.app.theme.CanvasDark
+import com.anyfilm.app.theme.CardShape
+import com.anyfilm.app.theme.EditorialType
+import com.anyfilm.app.theme.Graphite
+import com.anyfilm.app.theme.JazeeraOrange
 import com.anyfilm.app.theme.Spacing
+import com.anyfilm.app.theme.SurfaceHigher
+import com.anyfilm.app.theme.TextHeadline
+import com.anyfilm.app.theme.TextSecondary
 import com.anyfilm.app.ui.components.CaptionStrip
 import com.anyfilm.app.ui.components.EditorialSkeleton
 import com.anyfilm.app.ui.components.ErrorBlock
 import com.anyfilm.app.ui.components.HeroStory
 import com.anyfilm.app.ui.components.Masthead
 import com.anyfilm.app.ui.components.MostPopularRow
+import com.anyfilm.app.ui.components.NetworkImage
 import com.anyfilm.app.ui.components.PosterCard
 import com.anyfilm.app.ui.components.SectionEyebrow
 import com.anyfilm.app.ui.components.TrendingStrip
@@ -43,6 +63,7 @@ private val HomeTabs = listOf(2, 5, 8, 29)
 fun HomeScreen(
     onSearch: () -> Unit = {},
     onOpen: (Movie) -> Unit = {},
+    onResume: (WatchEntry) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var archive by remember { mutableStateOf<List<Movie>>(emptyList()) }
@@ -92,6 +113,23 @@ fun HomeScreen(
             label = "Katalog",
             text = "Film Indonesia, drama Korea, anime & film publik Internet Archive",
         )
+
+        val history = WatchHistory.entries
+        if (history.isNotEmpty()) {
+            Column(Modifier.padding(horizontal = Spacing.lg)) {
+                Spacer(Modifier.height(Spacing.xxl))
+                SectionEyebrow("Lanjutkan menonton")
+                Spacer(Modifier.height(Spacing.lg))
+            }
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(Spacing.md),
+                contentPadding = PaddingValues(horizontal = Spacing.lg),
+            ) {
+                items(history.take(10), key = { it.key }) { entry ->
+                    ResumeCard(entry) { onResume(entry) }
+                }
+            }
+        }
 
         when {
             loading -> EditorialSkeleton()
@@ -177,5 +215,34 @@ fun HomeScreen(
                 Spacer(Modifier.height(Spacing.huge))
             }
         }
+    }
+}
+
+/** Continue-watching card: poster, progress hairline and last position. */
+@Composable
+private fun ResumeCard(entry: WatchEntry, onClick: () -> Unit) {
+    Column(Modifier.width(132.dp).clickable(onClick = onClick)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(CardShape).background(SurfaceHigher)) {
+            if (entry.posterUrl.isNotBlank()) {
+                NetworkImage(entry.posterUrl, Modifier.fillMaxSize())
+            }
+            Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(Graphite)) {
+                Box(Modifier.fillMaxWidth(entry.progress).height(3.dp).background(JazeeraOrange))
+            }
+        }
+        Spacer(Modifier.height(Spacing.sm))
+        Text(
+            text = entry.title,
+            style = EditorialType.headlineSm,
+            color = TextHeadline,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(Spacing.xxs))
+        Text(
+            text = "${entry.episodeLabel} · ${entry.positionLabel}",
+            style = EditorialType.caption,
+            color = TextSecondary,
+        )
     }
 }
