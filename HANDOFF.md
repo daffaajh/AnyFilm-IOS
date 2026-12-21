@@ -100,6 +100,8 @@ Target iOS **hanya** dideklarasikan saat host macOS, jadi compile iOS terjadi di
 - Film biasa tidak punya season: `resource/v2` harus dipanggil tanpa `se`/`epFrom`/`epTo` (kalau dikirim, hasilnya kosong).
 - Home feed memakai `GET /wefeed-mobile-bff/tab-operating?tabId=&page=&pageSize=`: tab 2 film, 5 serial, 8 anime, 29 Indonesia. `POST /home/v2/get-list` di BFF mobile membalas 404.
 - `GET /wefeed-mobile-bff/subject-api/season-info/v2?subjectId=` → `data.seasons[] = {se, maxEp, resolutions:[{resolution, epNum}]}`.
+- **Kontrak web publik** (`MovieBoxWebClient`, diverifikasi live): base `https://h5-api.aoneroom.com`; guest bearer didapat dari header respons `x-user` (`{token}`) pada `GET /wefeed-h5api-bff/home` dengan `X-Client-Token: <detik>,<md5(detik terbalik)>`, `Referer/Origin: https://movieboxhd.net`, UA browser. Play: `/wefeed-h5api-bff/subject/play?subjectId=&se=&ep=&detailPath=&streamSignType=1` (se/ep 0 untuk film); caption: `/wefeed-h5api-bff/subject/caption?subjectId=&id=<streamId>`. `detailPath` diambil dari `data.detailUrl` di detail mobile, atau web search `POST /wefeed-h5api-bff/subject/search {keyword,page,perPage,subjectType}`. File media CDN butuh header `Referer: https://movieboxhd.net/` + `Origin`.
+- Web play mengembalikan MP4 penuh (contoh Weak Hero: 1080p + 480p, caption Indonesian) saat BFF mobile hanya memberi DASH.
 
 ### Subtitle / dubbing (diverifikasi live)
 - `data.dubs[]` di detail: `{subjectId, lanName, original}`. **Setiap dub adalah subject penuh** — untuk memutar dub, panggil detail subject dub itu untuk `resourceId`/`seNum` sendiri lalu play-info dengan subjectId dub.

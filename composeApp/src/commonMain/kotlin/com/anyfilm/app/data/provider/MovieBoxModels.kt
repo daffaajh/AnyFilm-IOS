@@ -256,6 +256,12 @@ private val PLACEHOLDER_MARKERS = listOf(
     "update_app",
 )
 
+/** True for anti-piracy placeholders / preview traps. */
+fun isPlaceholderMediaUrl(url: String): Boolean {
+    val lower = url.trim().lowercase()
+    return lower.isEmpty() || PLACEHOLDER_MARKERS.any { lower.contains(it) }
+}
+
 /**
  * AVPlayer cannot play DASH manifests and the provider sometimes returns them,
  * which shows as a black player with a ticking clock. Placeholder/anti-piracy
@@ -265,7 +271,7 @@ fun PlayStream.isPlayable(): Boolean {
     val u = url.trim().lowercase()
     if (!u.startsWith("http")) return false
     if (format.equals("DASH", ignoreCase = true) || u.contains(".mpd")) return false
-    return PLACEHOLDER_MARKERS.none { u.contains(it) }
+    return !isPlaceholderMediaUrl(u)
 }
 
 /**
@@ -355,6 +361,7 @@ data class MovieBoxDetailExtras(
     val resourceId: String? = null,
     val seNum: Int = 0,
     val subjectType: Int = 0,
+    val detailUrl: String = "",
     val dubs: List<MovieBoxDub> = emptyList(),
     val resources: List<MovieBoxResource> = emptyList(),
     val subtitles: List<MovieBoxSubtitle> = emptyList(),
@@ -446,6 +453,7 @@ fun parseDetailExtras(raw: String, fallbackSubjectId: String = ""): MovieBoxDeta
         resourceId = resourceId,
         seNum = data.number("seNum") ?: data.number("totalEpisode") ?: 0,
         subjectType = data.number("subjectType") ?: 0,
+        detailUrl = data.text("detailUrl") ?: "",
         dubs = dubs,
         resources = resources,
         subtitles = dedupeSubtitles(subtitles),

@@ -46,6 +46,7 @@ import com.anyfilm.app.data.provider.MovieBoxDub
 import com.anyfilm.app.data.provider.MovieBoxSubtitle
 import com.anyfilm.app.data.provider.PlayStream
 import com.anyfilm.app.data.provider.SharedMovieBoxClient
+import com.anyfilm.app.data.provider.SharedMovieBoxWebClient
 import com.anyfilm.app.data.provider.autoStream
 import com.anyfilm.app.data.provider.dedupeSubtitles
 import com.anyfilm.app.data.provider.parseCaptions
@@ -179,6 +180,23 @@ fun PlayerScreen(
                 subtitleCache[key] = found
                 merged = merged + found
                 subtitles = dedupeSubtitles(merged)
+            }
+            // Nothing found: try the public web contract's captions as a last resort.
+            if (merged.isEmpty()) {
+                val webKey = "web:$subjectId:$se:$ep"
+                val webCaptions = subtitleCache[webKey] ?: runCatching {
+                    SharedMovieBoxWebClient.resolvePlay(
+                        subjectId = subjectId,
+                        title = request.title,
+                        se = se,
+                        ep = ep,
+                    )?.captions.orEmpty()
+                }.getOrDefault(emptyList())
+                subtitleCache[webKey] = webCaptions
+                if (webCaptions.isNotEmpty()) {
+                    merged = merged + webCaptions
+                    subtitles = dedupeSubtitles(merged)
+                }
             }
             status = null
         }.onFailure {

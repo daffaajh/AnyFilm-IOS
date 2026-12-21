@@ -47,8 +47,10 @@ import com.anyfilm.app.data.mediaHeaders
 import com.anyfilm.app.data.provider.MovieBoxDetailExtras
 import com.anyfilm.app.data.provider.MovieBoxSeason
 import com.anyfilm.app.data.provider.PlayStream
+import com.anyfilm.app.data.provider.MovieBoxWebClient
 import com.anyfilm.app.data.provider.ResourceItem
 import com.anyfilm.app.data.provider.SharedMovieBoxClient
+import com.anyfilm.app.data.provider.SharedMovieBoxWebClient
 import com.anyfilm.app.data.provider.parseSeasons
 import com.anyfilm.app.data.provider.playableStreams
 import com.anyfilm.app.theme.CanvasDark
@@ -220,10 +222,34 @@ fun DetailScreen(
         } else {
             null
         }
-        val stream = list.firstOrNull()
+        // Last resort: the public web contract (full MP4 streams + captions).
+        val web = if (list.isEmpty() && mirror == null) {
+            runCatching {
+                SharedMovieBoxWebClient.resolvePlay(
+                    subjectId = activeSubjectId,
+                    title = movie.title,
+                    detailUrl = extras?.detailUrl,
+                    se = if (isSeries) se else 0,
+                    ep = if (isSeries) ep else 0,
+                )
+            }.getOrNull()
+        } else {
+            null
+        }
+        val webStreams = web?.streams?.map { webStream ->
+            PlayStream(
+                format = "MP4",
+                url = webStream.url,
+                resolutions = webStream.resolution.toString(),
+                size = webStream.size,
+                id = webStream.id,
+                signCookie = MovieBoxWebClient.WEB_MEDIA_COOKIE,
+            )
+        } ?: emptyList()
+        val stream = list.firstOrNull() ?: webStreams.firstOrNull()
         val url = stream?.url ?: mirror?.playUrl ?: return null
         val cookie = stream?.signCookie?.takeIf { it.isNotBlank() } ?: mirror?.signCookie.orEmpty()
-        return ResolvedMedia(url, cookie, list, mirror)
+        return ResolvedMedia(url, cookie, list + webStreams, mirror)
     }
 
     fun play(se: Int, ep: Int) {
