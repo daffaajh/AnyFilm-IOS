@@ -69,13 +69,6 @@ iOS targets are only declared on a macOS host, so the build runs in CI: pushing 
 runs `.github/workflows/ios-build.yml` on `macos-15`, producing an unsigned IPA
 (`AnyFilm-unsigned-ipa`, also attached to GitHub Releases) plus a simulator launch smoke test.
 
-### Install on iPhone
-1. Install **eSign** on the iPhone.
-2. Download the `.ipa` file (release asset or CI artifact) and open it in eSign.
-3. Sign it with your Apple ID.
-4. Tap **Install Now**.
-5. Done. Free Apple IDs expire after 7 days - re-sign in eSign to keep it installed.
-
 ## Codebase (Dec 2026)
 
 **Total: 98 files · ~9,942 lines** (source, tests, docs and config).
@@ -92,7 +85,7 @@ runs `.github/workflows/ios-build.yml` on `macos-15`, producing an unsigned IPA
 - Remote: `https://github.com/daffaajh/AnyFilm-IOS`
 - Original Android source: `https://github.com/solo12345689/AnyFilm`
 - CI: GitHub Actions (`macos-15` IPA + simulator smoke, `ubuntu-latest` offline JVM tests)
-- Docs: `HANDOFF.md` (full context) and this README
+
 
 ## Disclaimer
 
