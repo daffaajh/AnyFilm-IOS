@@ -11,8 +11,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,11 +33,12 @@ import com.anyfilm.app.theme.CanvasDark
 import com.anyfilm.app.theme.EditorialType
 import com.anyfilm.app.theme.Graphite
 import com.anyfilm.app.theme.HairlineDark
+import com.anyfilm.app.theme.LiveRed
 import com.anyfilm.app.theme.Spacing
+import com.anyfilm.app.theme.SurfaceDark
 import com.anyfilm.app.theme.TextHeadline
 import com.anyfilm.app.theme.TextPrimary
 import com.anyfilm.app.theme.TextSecondary
-import com.anyfilm.app.ui.components.ChoicePill
 import com.anyfilm.app.ui.components.DarkPill
 import com.anyfilm.app.ui.components.SectionEyebrow
 import com.anyfilm.app.ui.formatBytes
@@ -50,12 +52,12 @@ fun DownloadsScreen(
     LaunchedEffect(Unit) { DownloadStore.load() }
     val entries = DownloadStore.entries
     val active = DownloadStore.active
+    var deleteTarget by remember { mutableStateOf<DownloadEntry?>(null) }
 
     Column(
         modifier
             .fillMaxSize()
-            .background(CanvasDark)
-            .verticalScroll(rememberScrollState()),
+            .background(CanvasDark),
     ) {
         Column(Modifier.padding(horizontal = Spacing.lg)) {
             Spacer(Modifier.height(Spacing.xl))
@@ -74,50 +76,101 @@ fun DownloadsScreen(
         }
         HorizontalDivider(color = HairlineDark)
 
-        if (active.isNotEmpty()) {
-            Column(Modifier.padding(horizontal = Spacing.lg)) {
-                Spacer(Modifier.height(Spacing.lg))
-                SectionEyebrow("In progress")
-                Spacer(Modifier.height(Spacing.sm))
+        LazyColumn(Modifier.weight(1f)) {
+            if (active.isNotEmpty()) {
+                item { SectionHeader("In progress") }
+                items(active, key = { it.id }) { job ->
+                    ActiveDownloadRow(job)
+                    HorizontalDivider(color = HairlineDark)
+                }
             }
-            active.forEach { job ->
-                ActiveDownloadRow(job)
-                HorizontalDivider(color = HairlineDark)
-            }
-        }
 
-        if (entries.isEmpty() && active.isEmpty()) {
-            Column(Modifier.padding(horizontal = Spacing.lg)) {
-                Spacer(Modifier.height(Spacing.xxl))
-                SectionEyebrow("Storage")
-                Spacer(Modifier.height(Spacing.md))
-                Text("Belum ada film yang di-download.", style = EditorialType.headlineSm, color = TextHeadline)
-                Spacer(Modifier.height(Spacing.xs))
+            if (entries.isEmpty() && active.isEmpty()) {
+                item {
+                    Column(Modifier.padding(horizontal = Spacing.lg)) {
+                        Spacer(Modifier.height(Spacing.xxl))
+                        SectionEyebrow("Storage")
+                        Spacer(Modifier.height(Spacing.md))
+                        Text("Belum ada film yang di-download.", style = EditorialType.headlineSm, color = TextHeadline)
+                        Spacer(Modifier.height(Spacing.xs))
+                        Text(
+                            text = "Buka detail film lalu tekan Download. File disimpan di folder Documents app sehingga bisa diputar tanpa internet.",
+                            style = EditorialType.bodySm,
+                            color = TextSecondary,
+                        )
+                    }
+                }
+            } else if (entries.isNotEmpty()) {
+                item { SectionHeader("Offline library") }
+                items(entries, key = { it.fileName }) { entry ->
+                    DownloadedRow(
+                        entry = entry,
+                        onPlay = { onPlay(entry.title, DownloadStore.pathOf(entry)) },
+                        onDelete = { deleteTarget = entry },
+                    )
+                    HorizontalDivider(color = HairlineDark)
+                }
+            }
+
+            item { Spacer(Modifier.height(Spacing.huge)) }
+        }
+    }
+
+    val target = deleteTarget
+    if (target != null) {
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            containerColor = SurfaceDark,
+            title = { Text("Hapus download?", style = EditorialType.headlineSm, color = TextHeadline) },
+            text = {
                 Text(
-                    text = "Buka detail film lalu tekan Download. File disimpan di folder Documents app sehingga bisa diputar tanpa internet.",
+                    text = "\"${target.title}\" (${formatBytes(target.sizeBytes)}) akan dihapus dari perangkat.",
                     style = EditorialType.bodySm,
                     color = TextSecondary,
                 )
-                Spacer(Modifier.height(Spacing.huge))
-            }
-        } else if (entries.isNotEmpty()) {
-            Column(Modifier.padding(horizontal = Spacing.lg)) {
-                Spacer(Modifier.height(Spacing.lg))
-                SectionEyebrow("Offline library")
-                Spacer(Modifier.height(Spacing.sm))
-            }
-            entries.forEach { entry ->
-                DownloadedRow(entry) { onPlay(entry.title, DownloadStore.pathOf(entry)) }
-                HorizontalDivider(color = HairlineDark)
-            }
-            Spacer(Modifier.height(Spacing.huge))
-        }
+            },
+            confirmButton = {
+                Text(
+                    text = "Hapus",
+                    style = EditorialType.button,
+                    color = LiveRed,
+                    modifier = Modifier
+                        .clickable {
+                            DownloadStore.delete(target)
+                            deleteTarget = null
+                        }
+                        .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+                )
+            },
+            dismissButton = {
+                Text(
+                    text = "Batal",
+                    style = EditorialType.button,
+                    color = TextSecondary,
+                    modifier = Modifier
+                        .clickable { deleteTarget = null }
+                        .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+                )
+            },
+        )
     }
 }
 
 @Composable
-private fun DownloadedRow(entry: DownloadEntry, onPlay: () -> Unit) {
-    var confirmDelete by remember(entry.fileName) { mutableStateOf(false) }
+private fun SectionHeader(label: String) {
+    Column(Modifier.padding(horizontal = Spacing.lg)) {
+        Spacer(Modifier.height(Spacing.lg))
+        SectionEyebrow(label)
+        Spacer(Modifier.height(Spacing.sm))
+    }
+}
+
+@Composable
+private fun DownloadedRow(
+    entry: DownloadEntry,
+    onPlay: () -> Unit,
+    onDelete: () -> Unit,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -135,18 +188,15 @@ private fun DownloadedRow(entry: DownloadEntry, onPlay: () -> Unit) {
         }
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm), verticalAlignment = Alignment.CenterVertically) {
             DarkPill("Play") { onPlay() }
-            ChoicePill(if (confirmDelete) "Hapus?" else "Delete", selected = confirmDelete) {
-                if (confirmDelete) DownloadStore.delete(entry) else confirmDelete = true
-            }
+            Text(
+                text = "Hapus",
+                style = EditorialType.caption,
+                color = TextSecondary,
+                modifier = Modifier
+                    .clickable(onClick = onDelete)
+                    .padding(horizontal = Spacing.xs, vertical = Spacing.sm),
+            )
         }
-    }
-    if (confirmDelete) {
-        Text(
-            text = "Ketuk Hapus? sekali lagi untuk menghapus file.",
-            style = EditorialType.caption,
-            color = TextSecondary,
-            modifier = Modifier.padding(horizontal = Spacing.lg).padding(bottom = Spacing.sm),
-        )
     }
 }
 
@@ -158,44 +208,30 @@ private fun ActiveDownloadRow(job: DownloadJob) {
                 Text(job.title, style = EditorialType.headlineSm, color = TextHeadline)
                 Spacer(Modifier.height(Spacing.xxs))
                 Text(
-                    text = when (job.status) {
-                        DownloadStatus.Running -> buildString {
-                            append("${(job.progress * 100).toInt()}% · ")
-                            append(formatBytes(job.bytesReceived))
-                            if (job.totalBytes > 0) append(" / ${formatBytes(job.totalBytes)}")
-                            if (job.speedBytesPerSec > 0) append(" · ${formatBytes(job.speedBytesPerSec)}/s")
-                            if (job.etaSeconds >= 0) append(" · sisa ${formatEta(job.etaSeconds)}")
-                        }
-                        DownloadStatus.Failed -> job.error ?: "Download gagal"
-                        DownloadStatus.Completed -> "Selesai"
-                    },
+                    text = jobStatusText(job),
                     style = EditorialType.caption,
-                    color = TextSecondary,
+                    color = if (job.status == DownloadStatus.Failed) LiveRed else TextSecondary,
                 )
             }
-            when (job.status) {
-                DownloadStatus.Running -> Text(
+            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm), verticalAlignment = Alignment.CenterVertically) {
+                when (job.status) {
+                    DownloadStatus.Running -> DarkPill("Pause") { DownloadStore.pause(job) }
+                    DownloadStatus.Paused -> DarkPill("Resume") { DownloadStore.resume(job) }
+                    DownloadStatus.Failed -> DarkPill("Retry") { DownloadStore.resume(job) }
+                    DownloadStatus.Queued -> Text("Queued", style = EditorialType.caption, color = TextSecondary)
+                    DownloadStatus.Completed -> {}
+                }
+                Text(
                     text = "✕",
                     style = EditorialType.bodySm,
                     color = TextSecondary,
-                    modifier = Modifier.clickable { job.cancel() },
+                    modifier = Modifier
+                        .clickable { job.cancel() }
+                        .padding(horizontal = Spacing.xs, vertical = Spacing.sm),
                 )
-                DownloadStatus.Failed -> Row(horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
-                    DarkPill("Retry") {
-                        DownloadStore.start(job.title, job.url, job.headers)
-                        DownloadStore.dismiss(job)
-                    }
-                    Text(
-                        text = "✕",
-                        style = EditorialType.bodySm,
-                        color = TextSecondary,
-                        modifier = Modifier.clickable { DownloadStore.dismiss(job) },
-                    )
-                }
-                DownloadStatus.Completed -> {}
             }
         }
-        if (job.status == DownloadStatus.Running) {
+        if (job.status != DownloadStatus.Failed) {
             Spacer(Modifier.height(Spacing.sm))
             Box(Modifier.fillMaxWidth().height(2.dp).background(Graphite)) {
                 Box(
@@ -209,3 +245,18 @@ private fun ActiveDownloadRow(job: DownloadJob) {
     }
 }
 
+private fun jobStatusText(job: DownloadJob): String = when (job.status) {
+    DownloadStatus.Queued -> "Menunggu antrean…"
+    DownloadStatus.Running -> buildString {
+        append("${(job.progress * 100).toInt()}% · ${formatBytes(job.bytesReceived)}")
+        if (job.totalBytes > 0) append(" / ${formatBytes(job.totalBytes)}")
+        if (job.speedBytesPerSec > 0) append(" · ${formatBytes(job.speedBytesPerSec)}/s")
+        if (job.etaSeconds >= 0) append(" · sisa ${formatEta(job.etaSeconds)}")
+    }
+    DownloadStatus.Paused -> buildString {
+        append("Dijeda · ${formatBytes(job.bytesReceived)}")
+        if (job.totalBytes > 0) append(" / ${formatBytes(job.totalBytes)}")
+    }
+    DownloadStatus.Failed -> job.error ?: "Download gagal"
+    DownloadStatus.Completed -> "Selesai"
+}

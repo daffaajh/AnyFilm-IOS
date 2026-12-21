@@ -61,7 +61,7 @@ Target iOS **hanya** dideklarasikan saat host macOS, jadi compile iOS terjadi di
 - **Season & episode picker**: `season-info/v2` (S1 24 ep, S2 23 ep, S3 12 ep …), Play/Download selalu resolve untuk se/ep aktif
 - **Filter stream tidak bisa diputar**: DASH `.mpd` dan URL placeholder dibuang, fallback ke `resource/v2`
 - **Subtitle multi-sumber**: subtitle juga diambil dari stream caption subject dub (English/Indonesian/…), bukan cuma subject yang sedang diputar
-- **Download manager**: sheet pilihan resolusi + ukuran + estimasi waktu, job global (lanjut saat pindah halaman), percent/MB/kecepatan/ETA di halaman Downloads, cancel/retry, header cookie/Referer, tombol delete 2 langkah
+- **Download manager**: sheet pilihan resolusi + ukuran + estimasi waktu, job global (lanjut saat pindah halaman), antrean 2 paralel, pause/resume/retry/cancel, resume HTTP Range + checkpoint, persist job (restore sebagai Paused), percent/MB/kecepatan/ETA di halaman Downloads, header cookie/Referer, dialog delete
 - **AirPlay / cast**: `AVRoutePickerView` native di player
 - **Notifikasi iOS (best effort)**: permission + notifikasi lokal saat download selesai; tombol test di Profile
 - Polish: icon final (AF block), error state + retry di Home/Search/Detail/Player, dokumen ini
@@ -120,6 +120,15 @@ Target iOS **hanya** dideklarasikan saat host macOS, jadi compile iOS terjadi di
 - Gesture target-action: subclass `NSObject`, method `@ObjCAction` (dari `kotlinx.cinterop`), daftarkan lewat `UITapGestureRecognizer(target, action = NSSelectorFromString("...:"))`.
 - Banyak API Ktor/iOS hanya bisa diverifikasi via CI macOS.
 
+### Download engine
+- Transfer MEDIA memakai `http.prepareGet(url).execute { }` + `bodyAsChannel()` per 64 KiB langsung ke file (streaming). `http.get()` menampung seluruh body di memori — jangan dipakai.
+- Timeout media: `requestTimeoutMillis = INFINITE`, `socketTimeoutMillis = 30_000` (per request), bukan timeout 20 detik client API.
+- Resume: sidecar `<file>.part.json` (url, etag, lastModified, total, received) + `Range`/`If-Range`. `206` divalidasi, `200` restart dari nol, `416` selesai bila ukuran cocok. Sink dibuka append, `fsync` sebelum rename, rename hanya bila `received == total`.
+- Index `downloads.json` dan `downloads-jobs.json` ditulis atomic (tmp + rename); job direstore sebagai Paused dan `.part` orphan dibersihkan saat `load()`.
+- Antrean maksimal 2 job berjalan (`Semaphore`); pause membatalkan coroutine lalu checkpoint, resume melanjutkan dari Range.
+- Nama file unik: `sanitize(title)` + hash pendek key/url + ekstensi.
+- HLS belum didukung: job berstatus Failed dengan pesan jelas (playlist tidak pernah disimpan sebagai .mp4).
+
 ### Background download (batasan)
 - `beginBackgroundTaskWithName` hanya membeli waktu tambahan dari OS (detik–menit), bukan transfer tak terbatas. File ditulis ke `<nama>.part` lalu di-rename saat selesai, jadi transfer yang terputus tidak pernah tampil sebagai download lengkap.
 - Untuk transfer yang benar-benar jalan di background perlu `NSURLSessionConfiguration.backgroundSessionConfigurationWithIdentifier` + delegate `NSURLSessionDownloadDelegate` (belum diimplementasikan).
@@ -136,4 +145,4 @@ Target iOS **hanya** dideklarasikan saat host macOS, jadi compile iOS terjadi di
 - `MediaHeadersTest`: cookie → Referer/Origin/Cookie (offline)
 - `SubtitleParserTest`: SRT + WebVTT → cue (offline)
 - `SearchRankingTest`: dedupe + ranking hasil search (offline)
-- `DownloadStoreTest`: unduh → file ada (tanpa `.part`) → hapus
+- `DownloadStoreTest`: unduh live, reject HLS, nama file unik, pause/resume dengan Range 206 (byte-per-byte)

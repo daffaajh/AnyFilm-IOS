@@ -349,6 +349,8 @@ fun DetailScreen(
                         val speed = currentJob?.speedBytesPerSec?.takeIf { it > 0 } ?: 2_500_000L
                         Text(
                             text = when {
+                                selected == null && downloadOptions!!.streams.any { it.isAdaptive } ->
+                                    "HLS belum bisa di-download. Pilih server atau audio lain yang menyediakan MP4."
                                 selected == null -> "Tidak ada sumber download."
                                 selected.sizeBytes > 0 ->
                                     "Estimasi ${formatBytes(selected.sizeBytes)} · ± ${formatEta(selected.sizeBytes / speed)} " +
@@ -365,6 +367,7 @@ fun DetailScreen(
                                 title = movie.title,
                                 url = target.url,
                                 headers = mediaHeaders(target.cookie),
+                                key = "$activeSubjectId-S${activeSeason}E$selectedEpisode",
                             )
                             showDownloadSheet = false
                             onGoDownloads()
@@ -495,7 +498,8 @@ private fun episodeCountFor(seasons: List<MovieBoxSeason>, season: Int): Int =
     seasons.firstOrNull { it.se == season }?.maxEp ?: 0
 
 private fun downloadChoices(media: ResolvedMedia): List<DownloadOption> {
-    val fromStreams = media.streams.map { stream ->
+    // HLS playlists cannot be saved as one file: only progressive streams are offered.
+    val fromStreams = media.streams.filterNot { it.isAdaptive }.map { stream ->
         DownloadOption(
             label = stream.label + if (!stream.isH264 && stream.codecName.isNotBlank()) {
                 " ${stream.codecName.uppercase()}"
