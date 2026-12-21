@@ -40,12 +40,18 @@ enum class DownloadStatus { Queued, Running, Paused, Failed, Completed }
 class DownloadJob internal constructor(
     val id: String,
     val title: String,
-    val fileName: String,
+    fileName: String,
     val url: String,
     val headers: Map<String, String>,
     val key: String = "",
     val subtitleUrl: String? = null,
+    /** Preferred HLS variant height (0 = best available). */
+    val preferredHeight: Int = 0,
 ) {
+    /** HLS may switch the extension (.ts for TS segments, .mp4 for fMP4). */
+    var fileName: String = fileName
+        internal set
+
     var progress by mutableStateOf(0f)
         internal set
     var bytesReceived by mutableStateOf(0L)
@@ -181,6 +187,7 @@ object DownloadStore {
         headers: Map<String, String> = emptyMap(),
         key: String = "",
         subtitleUrl: String? = null,
+        preferredHeight: Int = 0,
     ): DownloadJob {
         val fileName = downloadFileName(title, url, key)
         active.firstOrNull { it.fileName == fileName && it.status != DownloadStatus.Completed }?.let { return it }
@@ -194,7 +201,7 @@ object DownloadStore {
         }
 
         counter += 1
-        val job = DownloadJob("dl-$counter", title, fileName, url, headers, key, subtitleUrl)
+        val job = DownloadJob("dl-$counter", title, fileName, url, headers, key, subtitleUrl, preferredHeight)
         job.status = DownloadStatus.Queued
         active.add(job)
         persistJobs()
@@ -267,8 +274,8 @@ object DownloadStore {
             queue.withPermit {
                 withContext(Dispatchers.IO) { job.transferWithRetry(onProgress) }
             }
-            entries.removeAll { it.fileName == fileName }
-            val entry = DownloadEntry(title, fileName, job.bytesReceived)
+            entries.removeAll { it.fileName == job.fileName }
+            val entry = DownloadEntry(title, job.fileName, job.bytesReceived)
             entries.add(entry)
             persistIndex()
             onProgress(1f)
@@ -277,8 +284,9 @@ object DownloadStore {
             throw c
         } catch (_: Exception) {
             // One-shot helper: no job record exists, so do not leave orphans.
-            PlatformFiles.delete(fileName + ".part")
-            PlatformFiles.delete(fileName + ".part.json")
+            PlatformFiles.delete(job.fileName + ".part")
+            PlatformFiles.delete(job.fileName + ".part.json")
+            PlatformFiles.delete(job.fileName + ".hls.json")
             null
         }
     }

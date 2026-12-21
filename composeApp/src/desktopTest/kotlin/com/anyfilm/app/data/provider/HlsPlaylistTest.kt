@@ -28,4 +28,38 @@ class HlsPlaylistTest {
     fun emptyPlaylistHasNoVariants() {
         assertEquals(emptyList(), parseHlsVariants("#EXTM3U\n#EXT-X-TARGETDURATION:6\n"))
     }
+
+    @Test
+    fun parsesMediaPlaylist() {
+        val media = """
+            #EXTM3U
+            #EXT-X-VERSION:7
+            #EXT-X-TARGETDURATION:6
+            #EXT-X-MAP:URI="init.mp4"
+            #EXTINF:6.0,
+            seg0.m4s
+            #EXTINF:5.5,
+            https://cdn.example/seg1.m4s
+            #EXT-X-ENDLIST
+        """.trimIndent()
+
+        val parsed = parseHlsMediaPlaylist(media, baseUrl = "https://cdn.example/v/index.m3u8")!!
+        assertEquals(2, parsed.segments.size)
+        assertEquals("https://cdn.example/v/init.mp4", parsed.initUrl)
+        assertEquals("https://cdn.example/v/seg0.m4s", parsed.segments[0].url)
+        assertEquals(11.5, parsed.totalDurationSec)
+        assertEquals(false, parsed.encrypted)
+        assertEquals(true, parsed.ended)
+    }
+
+    @Test
+    fun flagsEncryptedPlaylist() {
+        val media = """
+            #EXTM3U
+            #EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+            #EXTINF:6.0,
+            seg0.ts
+        """.trimIndent()
+        assertEquals(true, parseHlsMediaPlaylist(media)?.encrypted)
+    }
 }

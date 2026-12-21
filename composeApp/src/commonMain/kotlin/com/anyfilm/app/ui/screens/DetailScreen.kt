@@ -555,6 +555,7 @@ fun DetailScreen(
                                 headers = mediaHeaders(target.cookie),
                                 key = "$downloadSubjectId-S${downloadSeason}E$downloadEpisode",
                                 subtitleUrl = downloadSubtitle?.url,
+                                preferredHeight = target.preferredHeight,
                             )
                             showDownloadSheet = false
                             onGoDownloads()
@@ -686,6 +687,7 @@ private data class DownloadOption(
     val url: String,
     val cookie: String,
     val sizeBytes: Long,
+    val preferredHeight: Int = 0,
 )
 
 private fun episodeCountFor(seasons: List<MovieBoxSeason>, season: Int): Int =
@@ -700,26 +702,29 @@ private fun PickerLabel(text: String) {
 }
 
 private fun downloadChoices(media: ResolvedMedia): List<DownloadOption> {
-    // HLS playlists cannot be saved as one file: only progressive streams are offered.
     // Highest resolution first (a download is not bound to AVPlayer's codec limits).
-    val fromStreams = media.streams.filterNot { it.isAdaptive }
+    val progressive = media.streams.filterNot { it.isAdaptive }
         .sortedWith(
             compareByDescending<PlayStream> { it.resolution }
                 .thenByDescending { if (it.isH264) 1 else 0 },
         )
         .map { stream ->
-        DownloadOption(
-            label = stream.label + if (!stream.isH264 && stream.codecName.isNotBlank()) {
-                " ${stream.codecName.uppercase()}"
-            } else {
-                ""
-            },
-            url = stream.url,
-            cookie = stream.signCookie,
-            sizeBytes = stream.size.toLongOrNull() ?: 0L,
-        )
+            DownloadOption(
+                label = stream.label + if (!stream.isH264 && stream.codecName.isNotBlank()) {
+                    " ${stream.codecName.uppercase()}"
+                } else {
+                    ""
+                },
+                url = stream.url,
+                cookie = stream.signCookie,
+                sizeBytes = stream.size.toLongOrNull() ?: 0L,
+            )
+        }
+    // Adaptive HLS downloads the best variant the playlist offers.
+    val adaptive = media.streams.filter { it.isAdaptive }.map { stream ->
+        DownloadOption("HLS · terbaik", stream.url, stream.signCookie, 0L)
     }
-    if (fromStreams.isNotEmpty()) return fromStreams
+    if (progressive.isNotEmpty() || adaptive.isNotEmpty()) return progressive + adaptive
     val mirror = media.mirror ?: return emptyList()
     return listOf(DownloadOption("Mirror", mirror.playUrl, mirror.signCookie, 0L))
 }

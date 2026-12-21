@@ -5,8 +5,14 @@ import io.ktor.client.plugins.HttpTimeoutConfig
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.header
 import io.ktor.client.request.prepareGet
+import com.anyfilm.app.data.provider.HlsMediaPlaylist
+import com.anyfilm.app.data.provider.isHlsMaster
+import com.anyfilm.app.data.provider.parseHlsMediaPlaylist
+import com.anyfilm.app.data.provider.parseHlsVariants
 import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsBytes
 import io.ktor.client.statement.bodyAsChannel
+import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentLength
 import io.ktor.utils.io.errors.IOException
@@ -38,8 +44,16 @@ private const val BUFFER_SIZE = 64 * 1024
 private const val UI_UPDATE_INTERVAL_MS = 150L
 private const val CHECKPOINT_INTERVAL_MS = 2_000L
 
-/** The URL is an HLS playlist; downloading it as a single file is not supported. */
-internal class HlsUnsupportedException : Exception("Download HLS belum didukung")
+/** The URL is an HLS playlist we cannot save (encrypted/live/unrecognized). */
+internal class HlsUnsupportedException(message: String = "Download HLS belum didukung") : Exception(message)
+
+/** Resume marker for segment-based HLS downloads. */
+@Serializable
+private data class HlsCheckpoint(
+    val variantUrl: String,
+    val segmentsDone: Int,
+    val segmentCount: Int,
+)
 
 /** The server ignored our Range / the partial file is not usable: restart at zero. */
 private class RestartFromZeroException : Exception("Restart download from zero")
@@ -127,7 +141,10 @@ internal suspend fun DownloadJob.transferWithRetry(onProgress: (Float) -> Unit =
 }
 
 private suspend fun DownloadJob.transferOnce(onProgress: (Float) -> Unit) {
-    if (isHlsUrl(url)) throw HlsUnsupportedException()
+    if (isHlsUrl(url)) {
+        transferHls(onProgress)
+        return
+    }
 
     val partName = fileName + ".part"
     val checkpointName = partName + ".json"
@@ -229,6 +246,126 @@ private suspend fun DownloadJob.transferOnce(onProgress: (Float) -> Unit) {
         progress = progressFor(start, total)
         writeCheckpoint(start)
         streamBody(response, partName, append, start, total, onProgress)
+    }
+}
+
+/**
+ * Downloads an HLS stream by fetching the playlist, picking one variant and
+ * concatenating its segments (init segment included for fMP4). Encrypted or
+ * live playlists are rejected with a clear message. Progress follows the
+ * playlist duration, and a segment checkpoint allows retries to resume.
+ */
+private suspend fun DownloadJob.transferHls(onProgress: (Float) -> Unit) {
+    val requestHeaders = headers
+
+    suspend fun fetchText(target: String): String =
+        DownloadStore.client.prepareGet(target) {
+            requestHeaders.forEach { (name, value) -> header(name, value) }
+            timeout {
+                requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
+                socketTimeoutMillis = SOCKET_TIMEOUT_MS
+            }
+        }.execute { response ->
+            if (response.status.value !in 200..299) throw DownloadHttpException(response.status.value)
+            response.bodyAsText()
+        }
+
+    suspend fun fetchBytes(target: String): ByteArray =
+        DownloadStore.client.prepareGet(target) {
+            requestHeaders.forEach { (name, value) -> header(name, value) }
+            timeout {
+                requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
+                socketTimeoutMillis = SOCKET_TIMEOUT_MS
+            }
+        }.execute { response ->
+            if (response.status.value !in 200..299) throw DownloadHttpException(response.status.value)
+            response.bodyAsBytes()
+        }
+
+    val firstPlaylist = fetchText(url)
+    val media: HlsMediaPlaylist
+    val variantUrl: String
+    if (isHlsMaster(firstPlaylist)) {
+        val variants = parseHlsVariants(firstPlaylist, url)
+        if (variants.isEmpty()) throw IOException("Playlist HLS tidak berisi varian")
+        val variant = variants
+            .filter { preferredHeight <= 0 || it.height <= preferredHeight }
+            .maxByOrNull { it.height }
+            ?: variants.first()
+        variantUrl = variant.url
+        media = parseHlsMediaPlaylist(fetchText(variantUrl), variantUrl)
+            ?: throw IOException("Playlist HLS tidak valid")
+    } else {
+        variantUrl = url
+        media = parseHlsMediaPlaylist(firstPlaylist, url)
+            ?: throw IOException("Playlist HLS tidak valid")
+    }
+    if (media.encrypted) throw HlsUnsupportedException("HLS terenkripsi (DRM) belum didukung")
+    if (!media.ended) throw HlsUnsupportedException("HLS live tidak bisa diunduh")
+
+    // fMP4 (with init segment) stays .mp4, MPEG-TS concatenates into .ts.
+    val extension = if (media.initUrl != null) ".mp4" else ".ts"
+    fileName = fileName.substringBeforeLast('.') + extension
+
+    val partName = fileName + ".part"
+    val checkpointName = partName + ".hls.json"
+    val checkpoint = PlatformFiles.readText(checkpointName)?.let { raw ->
+        runCatching { checkpointJson.decodeFromString<HlsCheckpoint>(raw) }.getOrNull()
+    }?.takeIf { it.variantUrl == variantUrl && it.segmentCount == media.segments.size }
+
+    var done = if (checkpoint != null && PlatformFiles.size(partName) > 0) checkpoint.segmentsDone else 0
+    if (done == 0) {
+        PlatformFiles.delete(partName)
+        PlatformFiles.delete(checkpointName)
+    }
+
+    val sink = FileSink(PlatformFiles.documentsDir() + "/" + partName, append = done > 0)
+    var closed = false
+    try {
+        if (done == 0) {
+            bytesReceived = 0
+            media.initUrl?.let { init ->
+                val bytes = fetchBytes(init)
+                sink.write(bytes, 0, bytes.size)
+                bytesReceived += bytes.size
+            }
+        } else {
+            bytesReceived = PlatformFiles.size(partName).coerceAtLeast(0)
+        }
+
+        val totalDuration = media.totalDurationSec.takeIf { it > 0 } ?: media.segments.size.toDouble()
+        var completedDuration = media.segments.take(done).sumOf { it.durationSec }
+        val meter = SpeedMeter()
+        meter.update(bytesReceived)
+
+        for ((index, segment) in media.segments.withIndex()) {
+            if (index < done) continue
+            val bytes = fetchBytes(segment.url)
+            sink.write(bytes, 0, bytes.size)
+            bytesReceived += bytes.size
+            completedDuration += segment.durationSec
+            progress = (completedDuration / totalDuration).coerceIn(0.0, 1.0).toFloat()
+            speedBytesPerSec = meter.update(bytesReceived)
+            onProgress(progress)
+            if (index % 10 == 9) {
+                sink.sync()
+                PlatformFiles.writeTextAtomic(
+                    checkpointName,
+                    checkpointJson.encodeToString(HlsCheckpoint(variantUrl, index + 1, media.segments.size)),
+                )
+            }
+        }
+
+        sink.sync()
+        sink.close()
+        closed = true
+        if (!PlatformFiles.move(partName, fileName)) throw IOException("Gagal menyimpan file")
+        PlatformFiles.delete(checkpointName)
+        progress = 1f
+        speedBytesPerSec = 0
+        onProgress(1f)
+    } finally {
+        if (!closed) runCatching { sink.close() }
     }
 }
 

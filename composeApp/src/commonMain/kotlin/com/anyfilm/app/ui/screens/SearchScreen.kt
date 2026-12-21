@@ -62,6 +62,30 @@ import com.anyfilm.app.ui.components.SectionEyebrow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
+private const val MAX_SEARCH_SUGGESTIONS = 8
+
+/**
+ * Trending MovieBox titles, fetched once per app session and reused for the
+ * local half of the search suggestions. Failures are cached too, so typing
+ * never retries the request on every keystroke.
+ */
+private object TrendingSuggestionCache {
+    private var movies: List<Movie>? = null
+
+    suspend fun get(): List<Movie> {
+        movies?.let { return it }
+        val fetched = try {
+            SharedMovieBoxClient.trendingMovies()
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            emptyList()
+        }
+        movies = fetched
+        return fetched
+    }
+}
+
 /**
  * Dedupes by provider+id and floats the closest title matches first:
  * exact → prefix → contains → rest, shorter titles first inside each bucket.
@@ -91,10 +115,36 @@ fun SearchScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var noResults by remember { mutableStateOf(false) }
     var reload by remember { mutableStateOf(0) }
+    var suggestions by remember { mutableStateOf<List<Movie>>(emptyList()) }
     val focusManager = LocalFocusManager.current
     val focusRequester = remember { FocusRequester() }
 
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
+
+    // Debounced suggestions while the query is still short (1-2 chars). Keyed
+    // on the query so a new keystroke cancels the previous job.
+    LaunchedEffect(query) {
+        val trimmed = query.trim()
+        if (trimmed.length !in 1..2) {
+            suggestions = emptyList()
+            return@LaunchedEffect
+        }
+        delay(250)
+        val local = rankSearchResults(
+            trimmed,
+            TrendingSuggestionCache.get().filter { it.title.contains(trimmed, ignoreCase = true) },
+        )
+        val aniFam = try {
+            SharedAniFamClient.searchSuggest(trimmed)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            emptyList()
+        }
+        suggestions = (aniFam + local)
+            .distinctBy { "${it.provider}:${it.id}" }
+            .take(MAX_SEARCH_SUGGESTIONS)
+    }
 
     LaunchedEffect(query, reload) {
         if (query.length < 2) {
@@ -207,6 +257,21 @@ fun SearchScreen(
             )
         }
 
+        if (suggestions.isNotEmpty()) {
+            Column(Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Saran pencarian",
+                    style = EditorialType.caption,
+                    color = TextSecondary,
+                    modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.xs),
+                )
+                suggestions.forEach { item ->
+                    SearchSuggestionRow(item) { query = item.title }
+                }
+                HorizontalDivider(color = HairlineDark)
+            }
+        }
+
         when {
             query.length < 2 -> {
                 Column(
@@ -300,6 +365,34 @@ private fun NoResults(query: String, onSuggestion: (String) -> Unit) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SearchSuggestionRow(item: Movie, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = Spacing.lg, vertical = Spacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        NetworkImage(
+            url = item.posterUrl,
+            modifier = Modifier.width(32.dp).height(48.dp),
+            contentDescription = item.title,
+        )
+        Spacer(Modifier.width(Spacing.md))
+        Text(
+            text = item.title,
+            style = EditorialType.bodySm,
+            color = TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(Spacing.sm))
+        MiniPill(item.provider.name)
     }
 }
 

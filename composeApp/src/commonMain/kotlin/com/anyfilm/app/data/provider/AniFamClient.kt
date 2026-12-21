@@ -102,6 +102,24 @@ class AniFamClient {
             .distinctBy { it.id }
     }
 
+    /**
+     * Lightweight title suggestions for the search box. The endpoint answers
+     * with a bare array (sometimes wrapped like search), so both shapes are
+     * accepted; entries without an id or poster are dropped.
+     */
+    suspend fun searchSuggest(query: String): List<Movie> {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val root = getJson(
+            "/api/v1/app/search/suggest",
+            mapOf("q" to trimmed),
+        ) ?: return emptyList()
+        val items = (root as? JsonArray)?.toList() ?: root.itemList()
+        return items
+            .mapNotNull { (it as? JsonObject)?.toAniFamMovie(requirePoster = true) }
+            .distinctBy { it.id }
+    }
+
     suspend fun detail(id: Int): AniFamInfo? {
         val root = getJson("/api/v1/app/anime/$id") ?: return null
         val obj = root.dataObject() ?: return null

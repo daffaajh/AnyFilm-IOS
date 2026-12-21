@@ -22,6 +22,11 @@ class AniFamClientTest {
         println("AniFam SEARCH 'one piece' -> ${results.take(5).map { it.title }}")
         assertTrue(results.isNotEmpty(), "expected search results")
 
+        val suggestions = client.searchSuggest("one")
+        println("AniFam SUGGEST 'one' -> ${suggestions.take(5).map { it.title }}")
+        assertTrue(suggestions.isNotEmpty(), "expected search suggestions")
+        assertTrue(suggestions.all { it.posterUrl.isNotBlank() }, "suggestions must carry a poster")
+
         val first = results.first()
         val animeId = first.id.toInt()
 
