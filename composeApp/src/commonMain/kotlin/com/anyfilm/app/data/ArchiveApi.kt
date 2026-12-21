@@ -22,7 +22,7 @@ data class Movie(
     val provider: Provider = Provider.Archive,
 )
 
-enum class Provider { Archive, MovieBox }
+enum class Provider { Archive, MovieBox, AniFam }
 
 data class MovieDetail(
     val movie: Movie,

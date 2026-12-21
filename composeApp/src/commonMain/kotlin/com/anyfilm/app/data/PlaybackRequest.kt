@@ -7,6 +7,12 @@ data class DubOption(
     val original: Boolean = false,
 )
 
+/** Subtitle track handed directly to the player (e.g. AniFam play response). */
+data class PlaybackSubtitle(
+    val label: String,
+    val url: String,
+)
+
 /** Everything the player needs to (re)resolve a stream, subtitles and audio tracks. */
 data class PlaybackRequest(
     val title: String,
@@ -24,4 +30,6 @@ data class PlaybackRequest(
     val posterUrl: String = "",
     /** Sidecar subtitle file in app storage (offline playback). */
     val localSubtitleFile: String = "",
+    /** Subtitles already known from the provider (before the player's own scan). */
+    val initialSubtitles: List<PlaybackSubtitle> = emptyList(),
 )

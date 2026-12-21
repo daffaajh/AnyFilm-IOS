@@ -82,6 +82,10 @@ fun DetailScreen(
     onGoDownloads: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    if (movie.provider == Provider.AniFam) {
+        AniFamDetailScreen(movie = movie, onBack = onBack, onPlay = onPlay, modifier = modifier)
+        return
+    }
     var detail by remember(movie.id) { mutableStateOf<MovieDetail?>(null) }
     var related by remember(movie.id) { mutableStateOf<List<Movie>>(emptyList()) }
     var loading by remember(movie.id) { mutableStateOf(true) }

@@ -207,8 +207,9 @@ fun PlayerScreen(
                     hlsVariants = emptyList()
                 }
             }
+            val seeded = request.initialSubtitles.map { MovieBoxSubtitle(lanName = it.label, url = it.url) }
             var merged = dedupeSubtitles(
-                client.subtitleTracks(
+                seeded + client.subtitleTracks(
                     subjectId = subjectId,
                     resourceId = rid,
                     streamId = chosen?.streamKey,

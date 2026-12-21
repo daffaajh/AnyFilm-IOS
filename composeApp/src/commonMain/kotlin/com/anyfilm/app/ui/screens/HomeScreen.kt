@@ -35,6 +35,7 @@ import com.anyfilm.app.data.TrendingTopics
 import com.anyfilm.app.data.WatchEntry
 import com.anyfilm.app.data.WatchHistory
 import com.anyfilm.app.data.provider.MovieBoxSection
+import com.anyfilm.app.data.provider.SharedAniFamClient
 import com.anyfilm.app.data.provider.SharedMovieBoxClient
 import com.anyfilm.app.theme.CanvasDark
 import com.anyfilm.app.theme.CardShape
@@ -68,6 +69,7 @@ fun HomeScreen(
 ) {
     var archive by remember { mutableStateOf<List<Movie>>(emptyList()) }
     var sections by remember { mutableStateOf<List<MovieBoxSection>>(emptyList()) }
+    var aniFamSections by remember { mutableStateOf<List<MovieBoxSection>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
@@ -92,8 +94,9 @@ fun HomeScreen(
                 .onFailure { movieBoxError = it }
         }
         sections = collected
+        aniFamSections = runCatching { SharedAniFamClient.homeSections() }.getOrDefault(emptyList())
 
-        if (archive.isEmpty() && collected.isEmpty()) {
+        if (archive.isEmpty() && collected.isEmpty() && aniFamSections.isEmpty()) {
             error = movieBoxError?.message
                 ?: archiveResult.exceptionOrNull()?.message
                 ?: "Network error"
@@ -187,6 +190,27 @@ fun HomeScreen(
                                     onClick = { onOpen(item) },
                                 )
                             }
+                        }
+                    }
+                }
+
+                aniFamSections.firstOrNull()?.let { section ->
+                    Column(Modifier.padding(horizontal = Spacing.lg)) {
+                        Spacer(Modifier.height(Spacing.xxl))
+                        SectionEyebrow("AniFam · ${section.title}")
+                        Spacer(Modifier.height(Spacing.lg))
+                    }
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.md),
+                        contentPadding = PaddingValues(horizontal = Spacing.lg),
+                    ) {
+                        items(section.movies, key = { "anifam-${it.id}" }) { item ->
+                            PosterCard(
+                                title = item.title,
+                                meta = item.year ?: "Anime",
+                                posterUrl = item.posterUrl,
+                                onClick = { onOpen(item) },
+                            )
                         }
                     }
                 }

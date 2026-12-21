@@ -42,6 +42,7 @@ import com.anyfilm.app.data.ArchiveApi
 import com.anyfilm.app.data.Movie
 import com.anyfilm.app.data.Provider
 import com.anyfilm.app.data.TrendingTopics
+import com.anyfilm.app.data.provider.SharedAniFamClient
 import com.anyfilm.app.data.provider.SharedMovieBoxClient
 import com.anyfilm.app.theme.CanvasDark
 import com.anyfilm.app.theme.EditorialType
@@ -126,7 +127,14 @@ fun SearchScreen(
             movieBoxFailure = e
             emptyList()
         }
-        results = rankSearchResults(query, archive + movieBox)
+        val aniFam = try {
+            SharedAniFamClient.search(query)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            emptyList()
+        }
+        results = rankSearchResults(query, archive + movieBox + aniFam)
         if (results.isEmpty()) {
             if (archiveFailure != null && movieBoxFailure != null) {
                 error = movieBoxFailure?.message ?: archiveFailure?.message ?: "Network error"
@@ -240,6 +248,8 @@ fun SearchScreen(
 
             else -> {
                 val movieBoxCount = results.count { it.provider == Provider.MovieBox }
+                val aniFamCount = results.count { it.provider == Provider.AniFam }
+                val archiveCount = results.count { it.provider == Provider.Archive }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -247,7 +257,7 @@ fun SearchScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "${results.size} results · MovieBox $movieBoxCount · Archive ${results.size - movieBoxCount}",
+                        text = "${results.size} results · MovieBox $movieBoxCount · AniFam $aniFamCount · Archive $archiveCount",
                         style = EditorialType.caption,
                         color = TextSecondary,
                     )

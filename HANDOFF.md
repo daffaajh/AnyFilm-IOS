@@ -51,7 +51,8 @@ Target iOS **hanya** dideklarasikan saat host macOS, jadi compile iOS terjadi di
 - Navigasi: back stack + bottom bar (Home / Search / Downloads / Profile), Detail, Player
 - Player: AVPlayer (UIKit interop), PiP, landscape, HUD gesture (double-tap kiri/kanan = ±10s, tengah = play/pause), seek bar, play/pause/skip
 - Provider **Internet Archive**: home/search/detail + stream MP4
-- Provider **MovieBox**: signed request, visitor token, trending, search, detail, play-info, mirror fallback
+- Provider **MovieBox**: signed request, visitor token, trending, search, detail, play-info, mirror fallback, web contract
+- Provider **AniFam**: home anime, search, detail, episode grid, track sub/dub, play HLS (header Referer/Origin diteruskan), subtitle dari respons play
 - Serial: chip episode dari `seNum`/`totalEpisode`, `playStreams(se, ep)`
 - DoH resolver + CONNECT proxy (referensi JVM teruji; actual iOS POSIX) dan wiring ke Darwin `connectionProxyDictionary`
 - Download & offline: streaming download dengan progress, library offline (Downloads tab), play file lokal
@@ -105,6 +106,12 @@ Target iOS **hanya** dideklarasikan saat host macOS, jadi compile iOS terjadi di
 - `GET /wefeed-mobile-bff/subject-api/season-info/v2?subjectId=` → `data.seasons[] = {se, maxEp, resolutions:[{resolution, epNum}]}`.
 - **Kontrak web publik** (`MovieBoxWebClient`, diverifikasi live): base `https://h5-api.aoneroom.com`; guest bearer didapat dari header respons `x-user` (`{token}`) pada `GET /wefeed-h5api-bff/home` dengan `X-Client-Token: <detik>,<md5(detik terbalik)>`, `Referer/Origin: https://movieboxhd.net`, UA browser. Play: `/wefeed-h5api-bff/subject/play?subjectId=&se=&ep=&detailPath=&streamSignType=1` (se/ep 0 untuk film); caption: `/wefeed-h5api-bff/subject/caption?subjectId=&id=<streamId>`. `detailPath` diambil dari `data.detailUrl` di detail mobile, atau web search `POST /wefeed-h5api-bff/subject/search {keyword,page,perPage,subjectType}`. File media CDN butuh header `Referer: https://movieboxhd.net/` + `Origin`.
 - Web play mengembalikan MP4 penuh (contoh Weak Hero: 1080p + 480p, caption Indonesian) saat BFF mobile hanya memberi DASH.
+
+### AniFam (diverifikasi live)
+- Base `https://anifam.net`, header `x-app-version: 20`, `x-app-platform: android`, UA `okhttp/4.12.0`; endpoint publik tanpa token untuk katalog/play.
+- Endpoint: `/api/v1/app/home`, `/search?q=`, `/anime/{id}`, `/anime/{id}/episodes`, `POST /episodes/{id}/play {"track":"sub"|"dub"}`, `POST /episodes/{id}/resolve {"server_id":..,"track":..}`.
+- Play mengembalikan source HLS (`master.m3u8`) + `media_headers` (Referer/Origin/UA) + subtitle VTT + skip intro. Header itu WAJIB diteruskan ke player.
+- `Provider.AniFam` dipakai di `Movie.provider`; id AniFam berupa angka biasa.
 
 ### Subtitle / dubbing (diverifikasi live)
 - `data.dubs[]` di detail: `{subjectId, lanName, original}`. **Setiap dub adalah subject penuh** — untuk memutar dub, panggil detail subject dub itu untuk `resourceId`/`seNum` sendiri lalu play-info dengan subjectId dub.
