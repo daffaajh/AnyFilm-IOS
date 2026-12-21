@@ -47,7 +47,7 @@ Target iOS **hanya** dideklarasikan saat host macOS, jadi compile iOS terjadi di
 
 ### Selesai / berjalan
 - Scaffold KMP (Compose Multiplatform), target iOS + desktop preview
-- Design system **Al Jazeera (dark polarity)** di `theme/` (token exact dari `DESIGN.md`)
+- Design system **Al Jazeera (dark polarity)** di `theme/` (token warna/tipe/spacing/radius)
 - Navigasi: back stack + bottom bar (Home / Search / Downloads / Profile), Detail, Player
 - Player: AVPlayer (UIKit interop), PiP, landscape, HUD gesture (double-tap kiri/kanan = ±10s, tengah = play/pause), seek bar, play/pause/skip, speed 0.5–2x, lock layar, offset subtitle, lewati intro (data AniFam), pengaturan gaya subtitle (ukuran/bold/opacity/warna)
 - Provider **Internet Archive**: home/search/detail + stream MP4
