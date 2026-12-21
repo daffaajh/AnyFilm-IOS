@@ -26,7 +26,10 @@ data class WebStream(
     val quality: String,
     val resolution: Int,
     val size: String,
-)
+    val codecName: String = "",
+) {
+    val isH264: Boolean get() = codecName.contains("h264", true) || codecName.contains("avc", true)
+}
 
 data class WebPlay(
     val streams: List<WebStream>,
@@ -219,8 +222,12 @@ class MovieBoxWebClient {
                 quality = obj["quality"]?.asText().orEmpty(),
                 resolution = resolutionOf(obj),
                 size = obj["size"]?.asText().orEmpty(),
+                codecName = codec,
             )
-        }.distinctBy { it.url }.sortedByDescending { it.resolution }
+        }.distinctBy { it.url }
+            .sortedWith(
+                compareByDescending<WebStream> { it.isH264 }.thenByDescending { it.resolution },
+            )
         return WebPlay(streams, emptyList(), restricted)
     }
 

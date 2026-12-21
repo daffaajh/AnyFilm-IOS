@@ -43,6 +43,7 @@ import com.anyfilm.app.data.Provider
 import com.anyfilm.app.data.download.DownloadJob
 import com.anyfilm.app.data.download.DownloadStatus
 import com.anyfilm.app.data.download.DownloadStore
+import com.anyfilm.app.data.download.PlatformFiles
 import com.anyfilm.app.data.mediaHeaders
 import com.anyfilm.app.data.provider.MovieBoxDetailExtras
 import com.anyfilm.app.data.provider.MovieBoxSeason
@@ -104,6 +105,8 @@ fun DetailScreen(
     var downloadResourceId by remember(movie.id) { mutableStateOf<String?>(null) }
     var downloadSubtitles by remember(movie.id) { mutableStateOf<List<MovieBoxSubtitle>>(emptyList()) }
     var downloadSubtitle by remember(movie.id) { mutableStateOf<MovieBoxSubtitle?>(null) }
+    var downloadSeasons by remember(movie.id) { mutableStateOf<List<MovieBoxSeason>>(emptyList()) }
+    var freeSpaceBytes by remember(movie.id) { mutableStateOf(-1L) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(movie.id, activeSubjectId, reload) {
@@ -222,14 +225,15 @@ fun DetailScreen(
         }
         val rid = resourceId ?: return null
         val client = SharedMovieBoxClient
-        val list = client.playStreams(
+        val mobile = client.playStreams(
             subjectId,
             rid,
             se = if (isSeries) se else 0,
             ep = if (isSeries) ep else 0,
         ).playableStreams()
 
-        val web = if (list.isEmpty()) {
+        // The mobile API often only has HEVC/DASH; the web contract usually has H.264.
+        val web = if (mobile.none { it.isH264 }) {
             runCatching {
                 SharedMovieBoxWebClient.resolvePlay(
                     subjectId = subjectId,
@@ -249,12 +253,13 @@ fun DetailScreen(
                 resolutions = webStream.resolution.toString(),
                 size = webStream.size,
                 id = webStream.id,
+                codecName = webStream.codecName,
                 signCookie = MovieBoxWebClient.WEB_MEDIA_COOKIE,
             )
         } ?: emptyList()
 
         // Movies have no seasons: resource/v2 must not receive se/ep filters.
-        val mirror = if (list.isEmpty() && webStreams.isEmpty()) {
+        val mirror = if (mobile.isEmpty() && webStreams.isEmpty()) {
             client.resourceMirrors(
                 subjectId,
                 se = if (isSeries) se else 0,
@@ -263,11 +268,15 @@ fun DetailScreen(
         } else {
             null
         }
+        val mirrorStreams = listOfNotNull(
+            mirror?.let { PlayStream(format = "MP4", url = it.playUrl, signCookie = it.signCookie) },
+        )
 
-        val stream = list.firstOrNull() ?: webStreams.firstOrNull()
-        val url = stream?.url ?: mirror?.playUrl ?: return null
-        val cookie = stream?.signCookie?.takeIf { it.isNotBlank() } ?: mirror?.signCookie.orEmpty()
-        return ResolvedMedia(url, cookie, list + webStreams, mirror)
+        val ordered = (
+            mobile.filter { it.isH264 } + webStreams + mobile.filterNot { it.isH264 } + mirrorStreams
+            ).distinctBy { it.url }
+        val stream = ordered.firstOrNull() ?: return null
+        return ResolvedMedia(stream.url, stream.signCookie, ordered, mirror)
     }
 
     /** (Re)loads the download sheet for an exact season/episode/audio choice. */
@@ -275,6 +284,12 @@ fun DetailScreen(
         scope.launch {
             resolvingDownload = true
             playError = null
+            freeSpaceBytes = PlatformFiles.freeSpace()
+            if (downloadSeasons.isEmpty() && isSeries) {
+                downloadSeasons = runCatching { parseSeasons(SharedMovieBoxClient.seasonInfo(subjectId)) }
+                    .getOrDefault(emptyList())
+                    .ifEmpty { seasons }
+            }
             var rid = resourceId
             if (rid == null) {
                 rid = runCatching { SharedMovieBoxClient.detailExtras(subjectId).resourceId }.getOrNull()
@@ -386,6 +401,7 @@ fun DetailScreen(
                                 downloadEpisode = selectedEpisode
                                 downloadSubjectId = activeSubjectId
                                 downloadResourceId = activeResourceId
+                                downloadSeasons = seasons
                                 showDownloadSheet = true
                                 loadDownloadOptions(downloadSeason, downloadEpisode, downloadSubjectId, downloadResourceId)
                             }
@@ -427,10 +443,10 @@ fun DetailScreen(
                             Text("Memuat pilihan…", style = EditorialType.caption, color = TextSecondary)
                         }
 
-                        if (seasons.size > 1) {
+                        if (downloadSeasons.size > 1) {
                             PickerLabel("Season")
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                                items(seasons) { season ->
+                                items(downloadSeasons) { season ->
                                     ChoicePill("S${season.se}", selected = season.se == downloadSeason) {
                                         downloadSeason = season.se
                                         downloadEpisode = 1
@@ -439,7 +455,7 @@ fun DetailScreen(
                                 }
                             }
                         }
-                        val downloadEpisodeCount = episodeCountFor(seasons, downloadSeason)
+                        val downloadEpisodeCount = episodeCountFor(downloadSeasons, downloadSeason)
                         if (downloadEpisodeCount > 0) {
                             PickerLabel("Episode")
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
@@ -504,9 +520,25 @@ fun DetailScreen(
                             style = EditorialType.caption,
                             color = TextSecondary,
                         )
+                        if (freeSpaceBytes > 0) {
+                            Spacer(Modifier.height(Spacing.xs))
+                            Text(
+                                text = "Sisa storage: ${formatBytes(freeSpaceBytes)}",
+                                style = EditorialType.caption,
+                                color = if (selected != null && selected.sizeBytes > freeSpaceBytes) {
+                                    LiveRed
+                                } else {
+                                    TextSecondary
+                                },
+                            )
+                        }
                         Spacer(Modifier.height(Spacing.md))
                         DarkPill("Download") {
                             val target = choices.getOrNull(downloadIndex) ?: return@DarkPill
+                            if (freeSpaceBytes > 0 && target.sizeBytes > freeSpaceBytes) {
+                                playError = "Storage tidak cukup untuk ukuran ini."
+                                return@DarkPill
+                            }
                             val title = if (isSeries) {
                                 "${movie.title} S${downloadSeason}E$downloadEpisode"
                             } else {

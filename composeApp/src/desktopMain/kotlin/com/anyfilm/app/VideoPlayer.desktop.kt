@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.anyfilm.app.data.SubtitleStyle
 import com.anyfilm.app.theme.Graphite
 import com.anyfilm.app.theme.TextSecondary
 
@@ -40,8 +41,10 @@ actual fun VideoPlayer(
     modifier: Modifier,
     controller: PlayerController?,
     subtitleText: String?,
+    subtitleStyle: SubtitleStyle,
 ) {
-    // No real playback on desktop, so there is no video to overlay subtitles on.
+    // No real playback on desktop, so there is no video to overlay subtitles on
+    // and the subtitle style has nothing to apply to.
     Box(modifier.background(Graphite), contentAlignment = Alignment.Center) {
         Text(
             text = "Video playback is available on iOS only.\n$url",

@@ -40,6 +40,8 @@ import com.anyfilm.app.VideoPlayer
 import com.anyfilm.app.data.DubOption
 import com.anyfilm.app.data.PlaybackRequest
 import com.anyfilm.app.data.Provider
+import com.anyfilm.app.data.SubtitleColor
+import com.anyfilm.app.data.SubtitleStyleStore
 import com.anyfilm.app.data.WatchEntry
 import com.anyfilm.app.data.WatchHistory
 import com.anyfilm.app.data.download.PlatformFiles
@@ -48,6 +50,7 @@ import com.anyfilm.app.data.network.isCellularNetwork
 import com.anyfilm.app.data.provider.HlsVariant
 import com.anyfilm.app.data.provider.MovieBoxDetailExtras
 import com.anyfilm.app.data.provider.MovieBoxDub
+import com.anyfilm.app.data.provider.MovieBoxWebClient
 import com.anyfilm.app.data.provider.MovieBoxSubtitle
 import com.anyfilm.app.data.provider.PlayStream
 import com.anyfilm.app.data.provider.SharedMovieBoxClient
@@ -116,6 +119,7 @@ fun PlayerScreen(
     var autoQuality by remember(request) { mutableStateOf(true) }
     var hlsVariants by remember(request) { mutableStateOf<List<HlsVariant>>(emptyList()) }
     var preferredHeight by remember(request) { mutableStateOf(0) }
+    var subtitleStyle by remember { mutableStateOf(SubtitleStyleStore.load()) }
     val cellular = remember { isCellularNetwork() }
     val scope = rememberCoroutineScope()
 
@@ -143,13 +147,51 @@ fun PlayerScreen(
             }
             val raw = client.playInfo(subjectId, rid, se = se, ep = ep)
             val info = parsePlayInfo(raw)
-            val list = (info?.let { it.streams.ifEmpty { it.streamList } } ?: emptyList()).playableStreams()
-            streams = list
-            val auto = list.autoStream(cellular)
+            val mobile = (info?.let { it.streams.ifEmpty { it.streamList } } ?: emptyList()).playableStreams()
+
+            // Mobile often only has HEVC/DASH: ask the web contract for H.264 too.
+            val web = if (mobile.none { it.isH264 }) {
+                runCatching {
+                    SharedMovieBoxWebClient.resolvePlay(
+                        subjectId = subjectId,
+                        title = request.title,
+                        se = se,
+                        ep = ep,
+                    )
+                }.getOrNull()
+            } else {
+                null
+            }
+            val webStreams = web?.streams?.map { webStream ->
+                PlayStream(
+                    format = "MP4",
+                    url = webStream.url,
+                    resolutions = webStream.resolution.toString(),
+                    size = webStream.size,
+                    id = webStream.id,
+                    codecName = webStream.codecName,
+                    signCookie = MovieBoxWebClient.WEB_MEDIA_COOKIE,
+                )
+            }.orEmpty()
+
+            val mirror = if (mobile.isEmpty() && webStreams.isEmpty()) {
+                client.resourceMirrors(subjectId, se = se, ep = ep).firstOrNull()
+            } else {
+                null
+            }
+            val mirrorStreams = listOfNotNull(
+                mirror?.let { PlayStream(format = "MP4", url = it.playUrl, signCookie = it.signCookie) },
+            )
+
+            val ordered = (
+                mobile.filter { it.isH264 } + webStreams + mobile.filterNot { it.isH264 } + mirrorStreams
+                ).distinctBy { it.url }
+            streams = ordered
+            val auto = ordered.autoStream(cellular)
             // Keep the URL already playing when it is one of the resolved streams.
             val chosen = when {
-                autoQuality -> auto ?: list.firstOrNull()
-                else -> list.firstOrNull { it.url == streamUrl } ?: auto ?: list.firstOrNull()
+                autoQuality -> auto ?: ordered.firstOrNull()
+                else -> ordered.firstOrNull { it.url == streamUrl } ?: auto ?: ordered.firstOrNull()
             }
             if (chosen != null) {
                 if (chosen.url.isNotBlank() && chosen.url != streamUrl) streamUrl = chosen.url
@@ -163,13 +205,6 @@ fun PlayerScreen(
                     hlsVariants = playlist?.let { parseHlsVariants(it, chosen.url) } ?: emptyList()
                 } else {
                     hlsVariants = emptyList()
-                }
-            } else {
-                // Only DASH/placeholder streams: fall back to the resource mirrors.
-                val mirror = client.resourceMirrors(subjectId, se = se, ep = ep).firstOrNull()
-                if (mirror != null) {
-                    streamUrl = mirror.playUrl
-                    streamCookie = mirror.signCookie
                 }
             }
             var merged = dedupeSubtitles(
@@ -228,6 +263,21 @@ fun PlayerScreen(
         }.onFailure {
             loadError = it.message ?: "Gagal memuat stream"
             status = null
+        }
+    }
+
+    // Some streams decode audio but no video: advance to the next candidate.
+    LaunchedEffect(controller.state.videoSize) {
+        if (controller.state.videoSize != "audio-only") return@LaunchedEffect
+        val index = streams.indexOfFirst { it.url == streamUrl }
+        val next = streams.getOrNull(index + 1)
+        if (next != null) {
+            pendingSeekMs = controller.state.positionMs
+            streamUrl = next.url
+            streamCookie = next.signCookie.ifBlank { request.cookie }
+            status = "Stream audio-only · pindah ke ${next.label}"
+        } else {
+            status = "Stream ini audio-only dan tidak ada alternatif."
         }
     }
 
@@ -322,6 +372,7 @@ fun PlayerScreen(
                 controller = controller,
                 // Rendered natively inside AVKit so it also survives fullscreen.
                 subtitleText = cues.cueAt(controller.state.positionMs)?.text,
+                subtitleStyle = subtitleStyle,
             )
             controller.state.gestureLabel?.let { label ->
                 Text(
@@ -423,12 +474,12 @@ fun PlayerScreen(
                 )
             }
 
-            if (streams.size > 1) {
+            if (streams.isNotEmpty()) {
                 Spacer(Modifier.height(Spacing.lg))
                 SectionEyebrow("Quality")
                 Spacer(Modifier.height(Spacing.md))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                    item {
+                    if (streams.size > 1) item {
                         ChoicePill("Auto", selected = autoQuality) {
                             autoQuality = true
                             controller.setPreferredResolution(if (cellular) 480 else 720)
@@ -516,6 +567,58 @@ fun PlayerScreen(
                     color = TextSecondary,
                 )
             }
+
+            Spacer(Modifier.height(Spacing.lg))
+            SectionEyebrow("Subtitle style")
+            Spacer(Modifier.height(Spacing.md))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                item {
+                    ChoicePill("A−", selected = false) {
+                        subtitleStyle = subtitleStyle.copy(fontSize = (subtitleStyle.fontSize - 2).coerceAtLeast(10))
+                        SubtitleStyleStore.save(subtitleStyle)
+                    }
+                }
+                item {
+                    ChoicePill("A+", selected = false) {
+                        subtitleStyle = subtitleStyle.copy(fontSize = (subtitleStyle.fontSize + 2).coerceAtMost(32))
+                        SubtitleStyleStore.save(subtitleStyle)
+                    }
+                }
+                item {
+                    ChoicePill("Bold", selected = subtitleStyle.bold) {
+                        subtitleStyle = subtitleStyle.copy(bold = !subtitleStyle.bold)
+                        SubtitleStyleStore.save(subtitleStyle)
+                    }
+                }
+                item {
+                    ChoicePill("Bg−", selected = false) {
+                        subtitleStyle = subtitleStyle.copy(
+                            backgroundAlpha = (subtitleStyle.backgroundAlpha - 0.15f).coerceAtLeast(0f),
+                        )
+                        SubtitleStyleStore.save(subtitleStyle)
+                    }
+                }
+                item {
+                    ChoicePill("Bg+", selected = false) {
+                        subtitleStyle = subtitleStyle.copy(
+                            backgroundAlpha = (subtitleStyle.backgroundAlpha + 0.15f).coerceAtMost(0.9f),
+                        )
+                        SubtitleStyleStore.save(subtitleStyle)
+                    }
+                }
+                items(SubtitleColor.entries.toList()) { color ->
+                    ChoicePill(color.name, selected = subtitleStyle.color == color) {
+                        subtitleStyle = subtitleStyle.copy(color = color)
+                        SubtitleStyleStore.save(subtitleStyle)
+                    }
+                }
+            }
+            Spacer(Modifier.height(Spacing.xs))
+            Text(
+                text = "${subtitleStyle.fontSize}pt · ${(subtitleStyle.backgroundAlpha * 100).toInt()}% background",
+                style = EditorialType.caption,
+                color = TextSecondary,
+            )
 
             if (dubs.size > 1) {
                 Spacer(Modifier.height(Spacing.lg))

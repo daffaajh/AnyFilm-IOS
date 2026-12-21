@@ -2,6 +2,7 @@ package com.anyfilm.app
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import com.anyfilm.app.data.SubtitleStyle
 
 /**
  * Real video playback.
@@ -14,6 +15,9 @@ import androidx.compose.ui.Modifier
  * [subtitleText] is the subtitle currently active. Platforms that own a native
  * video surface render it inside their player (iOS draws it in AVKit's overlay),
  * so it stays visible in fullscreen; the desktop preview ignores it.
+ *
+ * [subtitleStyle] controls how the native player draws the subtitle text.
+ * Platforms without a native video surface ignore it.
  */
 @Composable
 expect fun VideoPlayer(
@@ -21,4 +25,5 @@ expect fun VideoPlayer(
     modifier: Modifier,
     controller: PlayerController? = null,
     subtitleText: String? = null,
+    subtitleStyle: SubtitleStyle = SubtitleStyle(),
 )

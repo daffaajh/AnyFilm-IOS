@@ -8,6 +8,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.UIKitViewController
+import com.anyfilm.app.data.SubtitleStyle
 import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.ObjCAction
@@ -29,6 +30,7 @@ import platform.AVFoundation.play
 import platform.AVFoundation.preferredMaximumResolution
 import platform.AVFoundation.rate
 import platform.AVFoundation.replaceCurrentItemWithPlayerItem
+import com.anyfilm.app.data.SubtitleColor
 import platform.AVFoundation.seekToTime
 import platform.AVFAudio.AVAudioSession
 import platform.AVFAudio.AVAudioSessionCategoryPlayback
@@ -242,15 +244,32 @@ private const val SUBTITLE_HEIGHT = 100.0
  * That overlay sits above the video surface and is kept by AVKit across the
  * fullscreen transition, unlike a Compose Text drawn on top of the interop view.
  */
-private fun createSubtitleLabel(): UILabel = UILabel().apply {
+private fun createSubtitleLabel(style: SubtitleStyle): UILabel = UILabel().apply {
     tag = SUBTITLE_LABEL_TAG
     textColor = UIColor.whiteColor
-    font = UIFont.boldSystemFontOfSize(17.0)
     numberOfLines = 0
     textAlignment = NSTextAlignmentCenter
-    backgroundColor = UIColor.blackColor.colorWithAlphaComponent(0.55)
     autoresizingMask = UIViewAutoresizingFlexibleWidth or UIViewAutoresizingFlexibleTopMargin
     hidden = true
+    applySubtitleStyle(this, style)
+}
+
+/** Applies the user's font size, weight and background opacity to [label]. */
+private fun applySubtitleStyle(label: UILabel, style: SubtitleStyle) {
+    val size = style.fontSize.coerceAtLeast(1).toDouble()
+    label.font = if (style.bold) {
+        UIFont.boldSystemFontOfSize(size)
+    } else {
+        UIFont.systemFontOfSize(size)
+    }
+    label.backgroundColor = UIColor.blackColor.colorWithAlphaComponent(
+        style.backgroundAlpha.coerceIn(0f, 1f).toDouble(),
+    )
+    label.textColor = when (style.color) {
+        SubtitleColor.White -> UIColor.whiteColor
+        SubtitleColor.Yellow -> UIColor.yellowColor
+        SubtitleColor.Cyan -> UIColor.cyanColor
+    }
 }
 
 /** Keeps the label anchored to the lower area of [overlay] as the player resizes. */
@@ -283,6 +302,7 @@ actual fun VideoPlayer(
     modifier: Modifier,
     controller: PlayerController?,
     subtitleText: String?,
+    subtitleStyle: SubtitleStyle,
 ) {
     val iosController = controller as? IosPlayerController
     // Standalone preview player used only when no controller is supplied.
@@ -317,7 +337,7 @@ actual fun VideoPlayer(
                     contentOverlayView
                 }
                 if (overlay != null) {
-                    val label = createSubtitleLabel()
+                    val label = createSubtitleLabel(subtitleStyle)
                     layoutSubtitleLabel(label, overlay)
                     overlay.addSubview(label)
                 }
@@ -337,10 +357,11 @@ actual fun VideoPlayer(
         update = { controller ->
             controller.player = player
             controller.contentOverlayView?.let { overlay ->
-                val label = controller.subtitleLabel() ?: createSubtitleLabel().also {
+                val label = controller.subtitleLabel() ?: createSubtitleLabel(subtitleStyle).also {
                     layoutSubtitleLabel(it, overlay)
                     overlay.addSubview(it)
                 }
+                applySubtitleStyle(label, subtitleStyle)
                 label.text = subtitleText
                 label.hidden = subtitleText.isNullOrBlank()
                 layoutSubtitleLabel(label, overlay)

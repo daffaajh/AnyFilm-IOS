@@ -92,6 +92,8 @@ Target iOS **hanya** dideklarasikan saat host macOS, jadi compile iOS terjadi di
 - `play-info` stream punya `signCookie` (kadang berisi `Edge-Cache-Cookie=urlprefix=…`). CDN bisa membalas 429 tanpa Referer/cookie → teruskan lewat `mediaHeaders()` ke AVURLAsset (`AVURLAssetHTTPHeaderFieldsKey`) dan ke request download.
 - `PlaybackRequest.isSeries` menentukan `se/ep`: film mengirim 0 (parameter dihapus dari request), serial mengirim se/ep asli. `season-info/v2` hanya dipanggil untuk serial.
 - Player memakai satu `AVPlayer`: `setMedia()` menukar `AVPlayerItem` (bukan membuat player baru), `DisposableEffect` mem-pause + melepas item saat layar ditutup. Untuk HLS, `preferredMaximumResolution` mengikuti pilihan kualitas/Auto (480p seluler, 720p Wi-Fi).
+- Urutan kandidat stream: H.264 mobile → web contract → HEVC mobile → mirror. Jika `AVPlayerItem` siap tapi `presentationSize` kosong (`audio-only`), player otomatis pindah ke kandidat berikutnya. URL `/preview/` dianggap placeholder.
+- Subtitle digambar native di `AVPlayerViewController.contentOverlayView` (UILabel), jadi tetap tampil saat fullscreen. Gaya subtitle (ukuran, bold, opacity background, warna) disimpan di `AppStorage` (`SubtitleStyleStore`).
 - `UIBackgroundModes: audio` ada di Info.plist untuk PiP/background audio.
 - File subtitle diunduh dengan header media yang sama (`fetchText(url, headers)`).
 - Stream bisa `format: MP4` + `codecName: h264`/`hevc`, `resolutions: "360,480,720"`, `size`, `duration` (detik), `id`/`streamId` untuk caption.

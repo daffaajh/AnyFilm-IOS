@@ -20,6 +20,9 @@ expect object PlatformFiles {
 
     /** Names of the files inside the documents directory. */
     fun list(): List<String>
+
+    /** Free space left on the volume that holds the app storage, in bytes. */
+    fun freeSpace(): Long
 }
 
 /** Streaming file sink so downloads never load a whole film into memory. */

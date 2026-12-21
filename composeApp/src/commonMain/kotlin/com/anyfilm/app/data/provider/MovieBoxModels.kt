@@ -264,6 +264,7 @@ private val PLACEHOLDER_MARKERS = listOf(
     "b164fbfb4347792950bdfbfb563d39d9",
     "please_update",
     "update_app",
+    "/preview/",
 )
 
 /** True for anti-piracy placeholders / preview traps. */

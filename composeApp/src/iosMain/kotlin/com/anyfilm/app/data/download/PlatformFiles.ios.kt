@@ -106,6 +106,12 @@ actual object PlatformFiles {
         (NSFileManager.defaultManager.contentsOfDirectoryAtPath(documentsDir(), error = null) as? List<*>)
             ?.filterIsInstance<String>()
             ?: emptyList()
+
+    actual fun freeSpace(): Long {
+        val attributes = NSFileManager.defaultManager.attributesOfFileSystemForPath(documentsDir(), error = null)
+        val free = attributes?.get("NSFileSystemFreeSize") as? NSNumber
+        return free?.longLongValue ?: -1L
+    }
 }
 
 @OptIn(ExperimentalForeignApi::class)

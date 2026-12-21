@@ -71,6 +71,8 @@ actual object PlatformFiles {
     actual fun size(name: String): Long = file(name).let { if (it.exists()) it.length() else -1L }
 
     actual fun list(): List<String> = File(documentsDir()).list()?.toList() ?: emptyList()
+
+    actual fun freeSpace(): Long = runCatching { File(documentsDir()).usableSpace }.getOrDefault(-1L)
 }
 
 actual class FileSink actual constructor(path: String, append: Boolean) {
