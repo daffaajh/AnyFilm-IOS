@@ -125,19 +125,28 @@ jobs:
           APP=$(find build/Sim/Build/Products/Debug-iphonesimulator -maxdepth 1 -name 'AnyFilm.app' | head -1)
           echo "App bundle: $APP"
           xcrun simctl install "$DEVICE" "$APP"
-          xcrun simctl launch --terminate-running-process --console "$DEVICE" com.anyfilm.app > app.log 2>&1 &
-          LAUNCH_PID=$!
           RUNNING=0
-          for i in $(seq 1 12); do
-            sleep 5
-            if xcrun simctl spawn "$DEVICE" launchctl list | grep -q com.anyfilm.app; then
-              RUNNING=1
-              break
-            fi
+          for attempt in 1 2; do
+            echo "Launch attempt $attempt"
+            xcrun simctl launch --terminate-running-process "$DEVICE" com.anyfilm.app > app.log 2>&1 || true
+            cat app.log
+            for i in $(seq 1 20); do
+              sleep 2
+              if xcrun simctl spawn "$DEVICE" launchctl list | grep -qi "anyfilm"; then
+                RUNNING=1
+                break 2
+              fi
+            done
           done
           if [ "$RUNNING" = "1" ]; then
+            # Must still be alive 10s later (guards against watchdog kills).
+            sleep 10
+            if ! xcrun simctl spawn "$DEVICE" launchctl list | grep -qi "anyfilm"; then
+              RUNNING=0
+            fi
+          fi
+          if [ "$RUNNING" = "1" ]; then
             echo "SMOKE TEST PASSED: app is running"
-            kill "$LAUNCH_PID" 2>/dev/null || true
           else
             echo "SMOKE TEST FAILED: app is not running (crashed?)"
             echo "--- app console log ---"
