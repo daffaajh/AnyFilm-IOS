@@ -45,6 +45,7 @@ class MovieBoxClient(private val region: String = "ID") {
         const val EXT_CAPTIONS_ENDPOINT = "/wefeed-mobile-bff/subject-api/get-ext-captions"
         const val STREAM_CAPTIONS_ENDPOINT = "/wefeed-mobile-bff/subject-api/get-stream-captions"
         const val TAB_OPERATING_ENDPOINT = "/wefeed-mobile-bff/tab-operating"
+        const val SEASON_INFO_ENDPOINT = "/wefeed-mobile-bff/subject-api/season-info/v2"
 
         val HOSTS = listOf(
             "https://apig.inmoviebox.com",
@@ -344,6 +345,9 @@ class MovieBoxClient(private val region: String = "ID") {
 
     suspend fun detailExtras(subjectId: String): MovieBoxDetailExtras =
         parseDetailExtras(detail(subjectId), fallbackSubjectId = subjectId)
+
+    suspend fun seasonInfo(subjectId: String): String =
+        getJson(SEASON_INFO_ENDPOINT, mapOf("subjectId" to subjectId))
 
     /** Fetches an arbitrary text resource (subtitle .srt/.vtt files). */
     suspend fun fetchText(url: String): String = http.get(url).bodyAsText()

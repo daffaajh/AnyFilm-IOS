@@ -17,4 +17,6 @@ data class PlaybackRequest(
     val se: Int = 1,
     val ep: Int = 1,
     val dubs: List<DubOption> = emptyList(),
+    /** Stream sign cookie / Referer bundle used for CDN playback and downloads. */
+    val cookie: String = "",
 )

@@ -27,8 +27,8 @@ private class DesktopPlayerController : PlayerController {
 }
 
 @Composable
-actual fun rememberPlayerController(url: String): PlayerController =
-    remember(url) { DesktopPlayerController() }
+actual fun rememberPlayerController(url: String, headers: Map<String, String>): PlayerController =
+    remember(url, headers) { DesktopPlayerController() }
 
 @Composable
 actual fun VideoPlayer(url: String, modifier: Modifier, controller: PlayerController?) {

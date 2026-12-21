@@ -2,6 +2,7 @@ package com.anyfilm.app.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,6 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.anyfilm.app.data.ArchiveApi
 import com.anyfilm.app.data.Movie
+import com.anyfilm.app.data.Provider
 import com.anyfilm.app.data.TrendingTopics
 import com.anyfilm.app.data.provider.SharedMovieBoxClient
 import com.anyfilm.app.theme.CanvasDark
@@ -38,13 +40,13 @@ import com.anyfilm.app.theme.HairlineDark
 import com.anyfilm.app.theme.JazeeraOrange
 import com.anyfilm.app.theme.Spacing
 import com.anyfilm.app.theme.TextHeadline
+import com.anyfilm.app.theme.TextPrimary
 import com.anyfilm.app.theme.TextSecondary
 import com.anyfilm.app.ui.components.ErrorBlock
 import com.anyfilm.app.ui.components.LoadingBlock
 import com.anyfilm.app.ui.components.MiniPill
 import com.anyfilm.app.ui.components.NetworkImage
 import com.anyfilm.app.ui.components.SectionEyebrow
-import com.anyfilm.app.ui.components.TopicRow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
@@ -127,26 +129,41 @@ fun SearchScreen(
         }
         HorizontalDivider(color = HairlineDark)
 
-        BasicTextField(
-            value = query,
-            onValueChange = { query = it },
-            textStyle = EditorialType.headlineMd.copy(color = TextHeadline),
-            cursorBrush = SolidColor(JazeeraOrange),
-            singleLine = true,
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = Spacing.lg, vertical = Spacing.lg),
-            decorationBox = { innerTextField ->
-                Column {
-                    if (query.isEmpty()) {
-                        Text("Search films…", style = EditorialType.headlineMd, color = TextSecondary)
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BasicTextField(
+                value = query,
+                onValueChange = { query = it },
+                textStyle = EditorialType.headlineMd.copy(color = TextHeadline),
+                cursorBrush = SolidColor(JazeeraOrange),
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+                decorationBox = { innerTextField ->
+                    Column {
+                        if (query.isEmpty()) {
+                            Text("Search films…", style = EditorialType.headlineMd, color = TextSecondary)
+                        }
+                        innerTextField()
+                        Spacer(Modifier.height(Spacing.md))
+                        HorizontalDivider(color = HairlineDark)
                     }
-                    innerTextField()
-                    Spacer(Modifier.height(Spacing.md))
-                    HorizontalDivider(color = HairlineDark)
-                }
-            },
-        )
+                },
+            )
+            if (query.isNotEmpty()) {
+                Text(
+                    text = "✕",
+                    style = EditorialType.bodySm,
+                    color = TextSecondary,
+                    modifier = Modifier
+                        .padding(start = Spacing.md)
+                        .clickable { query = "" },
+                )
+            }
+        }
 
         when {
             query.length < 2 -> {
@@ -157,13 +174,34 @@ fun SearchScreen(
                 ) {
                     SectionEyebrow("Trending")
                     Spacer(Modifier.height(Spacing.md))
-                    TopicRow(TrendingTopics)
+                    TrendingTopics.chunked(3).forEach { row ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(Spacing.lg),
+                            modifier = Modifier.padding(vertical = Spacing.xs),
+                        ) {
+                            row.forEach { topic ->
+                                Text(
+                                    text = topic,
+                                    style = EditorialType.bodySm,
+                                    color = TextPrimary,
+                                    modifier = Modifier.clickable { query = topic },
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(Spacing.md))
+                    Text(
+                        text = "Ketik minimal 2 huruf untuk mencari di MovieBox & Internet Archive.",
+                        style = EditorialType.caption,
+                        color = TextSecondary,
+                    )
                 }
             }
 
-            loading -> LoadingBlock()
+            loading -> LoadingBlock(label = "Mencari di MovieBox & Archive…")
             error != null -> ErrorBlock(error!!) { reload++ }
             else -> {
+                val movieBoxCount = results.count { it.provider == Provider.MovieBox }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -171,7 +209,7 @@ fun SearchScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "${results.size} results",
+                        text = "${results.size} results · MovieBox $movieBoxCount · Archive ${results.size - movieBoxCount}",
                         style = EditorialType.caption,
                         color = TextSecondary,
                     )

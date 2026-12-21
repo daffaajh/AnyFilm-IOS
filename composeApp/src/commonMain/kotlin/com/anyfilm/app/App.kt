@@ -5,10 +5,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import com.anyfilm.app.data.Movie
+import com.anyfilm.app.data.download.DownloadStore
 import com.anyfilm.app.data.PlaybackRequest
 import com.anyfilm.app.theme.AnyFilmTheme
 import com.anyfilm.app.theme.CanvasDark
@@ -36,6 +38,8 @@ fun App() {
     AnyFilmTheme {
         val backStack = remember { mutableStateListOf<Route>(Route.Home) }
         val current = backStack.last()
+
+        LaunchedEffect(Unit) { DownloadStore.load() }
 
         val tabIndex = Tabs.indexOfFirst { it::class == current::class }
         val push: (Route) -> Unit = { backStack.add(it) }

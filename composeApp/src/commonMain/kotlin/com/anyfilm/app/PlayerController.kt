@@ -13,6 +13,9 @@ class PlayerUiState {
 
     /** Short HUD text ("-10s", "+10s", "Pause") set by gestures; cleared by the UI. */
     var gestureLabel by mutableStateOf<String?>(null)
+
+    /** Native playback failure (unsupported codec, HTTP error, …), if any. */
+    var errorMessage by mutableStateOf<String?>(null)
 }
 
 /**
@@ -35,4 +38,4 @@ fun PlayerController.seekBy(deltaMs: Long) {
 }
 
 @Composable
-expect fun rememberPlayerController(url: String): PlayerController
+expect fun rememberPlayerController(url: String, headers: Map<String, String> = emptyMap()): PlayerController

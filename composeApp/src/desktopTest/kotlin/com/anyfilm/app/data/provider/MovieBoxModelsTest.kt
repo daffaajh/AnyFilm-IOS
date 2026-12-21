@@ -114,6 +114,35 @@ class MovieBoxModelsTest {
     }
 
     @Test
+    fun playableStreamsDropDashAndPlaceholders() {
+        val streams = listOf(
+            PlayStream(format = "DASH", url = "https://cdn/x.mpd", resolutions = "1080", codecName = "hevc"),
+            PlayStream(format = "MP4", url = "https://cdn/720-hevc.mp4", resolutions = "720", codecName = "hevc"),
+            PlayStream(format = "MP4", url = "https://cdn/720-h264.mp4", resolutions = "720", codecName = "h264"),
+            PlayStream(format = "MP4", url = "https://macdn.aoneroom.com/x.mp4", resolutions = "1080", codecName = "h264"),
+            PlayStream(format = "MP4", url = "https://cdn/480.mp4", resolutions = "480", codecName = "h264"),
+        )
+
+        val playable = streams.playableStreams()
+
+        assertEquals(listOf("720p", "480p"), playable.map { it.label })
+        assertEquals("https://cdn/720-h264.mp4", playable.first().url, "H.264 wins on equal resolution")
+    }
+
+    @Test
+    fun parsesSeasonInfo() {
+        val raw = """
+            {"code":0,"data":{"seasons":[
+              {"se":1,"maxEp":24},
+              {"se":2,"maxEp":23},
+              {"se":3,"maxEp":0}
+            ]}}
+        """.trimIndent()
+
+        assertEquals(listOf(MovieBoxSeason(1, 24), MovieBoxSeason(2, 23)), parseSeasons(raw))
+    }
+
+    @Test
     fun dedupeSuffixesRepeatedLanguages() {
         val input = listOf(
             MovieBoxSubtitle("en", "English", "https://a/1.srt"),

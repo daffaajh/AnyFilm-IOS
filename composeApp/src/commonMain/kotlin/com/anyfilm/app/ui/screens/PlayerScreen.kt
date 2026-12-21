@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -33,10 +34,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.anyfilm.app.AirPlayButton
 import com.anyfilm.app.VideoPlayer
 import com.anyfilm.app.data.DubOption
 import com.anyfilm.app.data.PlaybackRequest
 import com.anyfilm.app.data.Provider
+import com.anyfilm.app.data.mediaHeaders
 import com.anyfilm.app.data.provider.MovieBoxDetailExtras
 import com.anyfilm.app.data.provider.MovieBoxDub
 import com.anyfilm.app.data.provider.MovieBoxSubtitle
@@ -44,6 +47,7 @@ import com.anyfilm.app.data.provider.PlayStream
 import com.anyfilm.app.data.provider.SharedMovieBoxClient
 import com.anyfilm.app.data.provider.dedupeSubtitles
 import com.anyfilm.app.data.provider.parsePlayInfo
+import com.anyfilm.app.data.provider.playableStreams
 import com.anyfilm.app.data.subtitle.SubtitleCue
 import com.anyfilm.app.data.subtitle.cueAt
 import com.anyfilm.app.data.subtitle.parseSubtitleCues
@@ -52,6 +56,7 @@ import com.anyfilm.app.seekBy
 import com.anyfilm.app.theme.CanvasDark
 import com.anyfilm.app.theme.EditorialType
 import com.anyfilm.app.theme.HairlineDark
+import com.anyfilm.app.theme.LiveRed
 import com.anyfilm.app.theme.Spacing
 import com.anyfilm.app.theme.TextHeadline
 import com.anyfilm.app.theme.TextSecondary
@@ -70,7 +75,9 @@ fun PlayerScreen(
     modifier: Modifier = Modifier,
 ) {
     var streamUrl by remember(request) { mutableStateOf(request.streamUrl) }
-    val controller = rememberPlayerController(streamUrl)
+    var streamCookie by remember(request) { mutableStateOf(request.cookie) }
+    val streamHeaders = remember(streamCookie) { mediaHeaders(streamCookie) }
+    val controller = rememberPlayerController(streamUrl, streamHeaders)
     var streams by remember(request) { mutableStateOf<List<PlayStream>>(emptyList()) }
     var subtitles by remember(request) { mutableStateOf<List<MovieBoxSubtitle>>(emptyList()) }
     var selectedSubtitle by remember(request) { mutableStateOf<MovieBoxSubtitle?>(null) }
@@ -106,17 +113,25 @@ fun PlayerScreen(
             }
             val raw = client.playInfo(subjectId, rid, se = request.se, ep = request.ep)
             val info = parsePlayInfo(raw)
-            val list = info?.let { it.streams.ifEmpty { it.streamList } } ?: emptyList()
+            val list = (info?.let { it.streams.ifEmpty { it.streamList } } ?: emptyList()).playableStreams()
             streams = list
             // Keep the URL already playing when it is one of the resolved streams.
             val chosen = list.firstOrNull { it.url == streamUrl } ?: list.firstOrNull()
-            if (chosen != null && chosen.url.isNotBlank() && chosen.url != streamUrl) {
-                streamUrl = chosen.url
+            if (chosen != null) {
+                if (chosen.url.isNotBlank() && chosen.url != streamUrl) streamUrl = chosen.url
+                streamCookie = chosen.signCookie.ifBlank { request.cookie }
+            } else {
+                // Only DASH/placeholder streams: fall back to the resource mirrors.
+                val mirror = client.resourceMirrors(subjectId, se = request.se, ep = request.ep).firstOrNull()
+                if (mirror != null) {
+                    streamUrl = mirror.playUrl
+                    streamCookie = mirror.signCookie
+                }
             }
             val tracks = client.subtitleTracks(
                 subjectId = subjectId,
                 resourceId = rid,
-                streamId = list.firstOrNull()?.streamKey,
+                streamId = chosen?.streamKey,
                 playInfoRaw = raw,
             )
             subtitles = dedupeSubtitles(tracks + (ex?.subtitles ?: emptyList()))
@@ -208,11 +223,33 @@ fun PlayerScreen(
             Spacer(Modifier.height(Spacing.lg))
             Text(request.title, style = EditorialType.headlineMd, color = TextHeadline)
             Spacer(Modifier.height(Spacing.xxs))
+            val streamInfo = streams.firstOrNull { it.url == streamUrl }
             Text(
-                text = status ?: (selectedSubtitle?.let { "Subtitle: ${it.label}" } ?: "Double-tap kiri/kanan untuk −10s/+10s"),
+                text = listOfNotNull(
+                    "S${request.se}E${request.ep}",
+                    streamInfo?.label,
+                    streamInfo?.codecName?.takeIf { it.isNotBlank() }?.uppercase(),
+                    selectedSubtitle?.let { "Sub ${it.label}" },
+                ).joinToString(" · "),
                 style = EditorialType.caption,
                 color = TextSecondary,
             )
+            val playbackError = controller.state.errorMessage
+            if (playbackError != null || status != null) {
+                Spacer(Modifier.height(Spacing.xxs))
+                Text(
+                    text = playbackError ?: status.orEmpty(),
+                    style = EditorialType.caption,
+                    color = if (playbackError != null) LiveRed else TextSecondary,
+                )
+            } else {
+                Spacer(Modifier.height(Spacing.xxs))
+                Text(
+                    text = "Double-tap kiri/kanan untuk −10s/+10s",
+                    style = EditorialType.caption,
+                    color = TextSecondary,
+                )
+            }
             Spacer(Modifier.height(Spacing.md))
 
             loadError?.let { message ->
@@ -233,6 +270,8 @@ fun PlayerScreen(
                     style = EditorialType.caption,
                     color = TextSecondary,
                 )
+                Spacer(Modifier.weight(1f))
+                AirPlayButton(Modifier.size(28.dp))
             }
 
             val duration = controller.state.durationMs
@@ -254,6 +293,7 @@ fun PlayerScreen(
                             if (stream.url != streamUrl) {
                                 pendingSeekMs = controller.state.positionMs
                                 streamUrl = stream.url
+                                streamCookie = stream.signCookie.ifBlank { request.cookie }
                                 val subjectId = activeSubjectId
                                 scope.launch {
                                     if (subjectId != null) {

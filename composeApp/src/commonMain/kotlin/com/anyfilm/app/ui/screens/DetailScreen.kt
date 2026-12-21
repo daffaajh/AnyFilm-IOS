@@ -33,10 +33,17 @@ import com.anyfilm.app.data.Movie
 import com.anyfilm.app.data.MovieDetail
 import com.anyfilm.app.data.PlaybackRequest
 import com.anyfilm.app.data.Provider
+import com.anyfilm.app.data.download.DownloadJob
+import com.anyfilm.app.data.download.DownloadStatus
 import com.anyfilm.app.data.download.DownloadStore
+import com.anyfilm.app.data.mediaHeaders
 import com.anyfilm.app.data.provider.MovieBoxDetailExtras
+import com.anyfilm.app.data.provider.MovieBoxSeason
 import com.anyfilm.app.data.provider.PlayStream
+import com.anyfilm.app.data.provider.ResourceItem
 import com.anyfilm.app.data.provider.SharedMovieBoxClient
+import com.anyfilm.app.data.provider.parseSeasons
+import com.anyfilm.app.data.provider.playableStreams
 import com.anyfilm.app.theme.CanvasDark
 import com.anyfilm.app.theme.EditorialType
 import com.anyfilm.app.theme.HairlineDark
@@ -65,15 +72,15 @@ fun DetailScreen(
     var loading by remember(movie.id) { mutableStateOf(true) }
     var error by remember(movie.id) { mutableStateOf<String?>(null) }
     var reload by remember(movie.id) { mutableStateOf(0) }
-    var downloading by remember(movie.id) { mutableStateOf(false) }
-    var downloadProgress by remember(movie.id) { mutableStateOf(0f) }
-    var downloaded by remember(movie.id) { mutableStateOf(false) }
     var extras by remember(movie.id) { mutableStateOf<MovieBoxDetailExtras?>(null) }
     var activeSubjectId by remember(movie.id) { mutableStateOf(movie.id) }
     var activeResourceId by remember(movie.id) { mutableStateOf<String?>(null) }
     var streams by remember(movie.id) { mutableStateOf<List<PlayStream>>(emptyList()) }
-    var mirrorUrl by remember(movie.id) { mutableStateOf<String?>(null) }
+    var mirrorItem by remember(movie.id) { mutableStateOf<ResourceItem?>(null) }
+    var seasons by remember(movie.id) { mutableStateOf<List<MovieBoxSeason>>(emptyList()) }
+    var activeSeason by remember(movie.id) { mutableStateOf(1) }
     var playError by remember(movie.id) { mutableStateOf<String?>(null) }
+    var downloadJob by remember(movie.id) { mutableStateOf<DownloadJob?>(null) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(movie.id, activeSubjectId, reload) {
@@ -81,7 +88,8 @@ fun DetailScreen(
         error = null
         detail = null
         streams = emptyList()
-        mirrorUrl = null
+        mirrorItem = null
+        seasons = emptyList()
         playError = null
         if (movie.provider == Provider.MovieBox) {
             runCatching {
@@ -92,10 +100,22 @@ fun DetailScreen(
                 val rid = activeResourceId ?: ex.resourceId
                 val playStreams = if (rid != null) client.playStreams(activeSubjectId, rid) else emptyList()
                 streams = playStreams
-                val mirror = if (playStreams.isEmpty()) {
-                    client.resourceMirrors(activeSubjectId).firstOrNull()?.playUrl
+                val mirror = if (playStreams.isEmpty() && rid != null) {
+                    client.resourceMirrors(activeSubjectId).firstOrNull()
                 } else null
-                mirrorUrl = mirror
+                mirrorItem = mirror
+
+                if (rid != null) {
+                    val parsed = runCatching { parseSeasons(client.seasonInfo(activeSubjectId)) }
+                        .getOrDefault(emptyList())
+                    val fallbackEp = ex.resources.firstOrNull { it.resourceId == rid }?.totalEpisode
+                        ?: ex.seNum
+                    seasons = parsed.ifEmpty {
+                        if (fallbackEp > 0) listOf(MovieBoxSeason(1, fallbackEp)) else emptyList()
+                    }
+                    if (seasons.none { it.se == activeSeason }) activeSeason = 1
+                }
+
                 playError = if (playStreams.isEmpty() && mirror == null) {
                     "Tidak ada stream untuk pilihan ini. Coba server atau audio lain."
                 } else {
@@ -104,7 +124,7 @@ fun DetailScreen(
                 MovieDetail(
                     movie = movie,
                     description = ex.description,
-                    streamUrl = playStreams.firstOrNull()?.url ?: mirror,
+                    streamUrl = playStreams.firstOrNull()?.url ?: mirror?.playUrl,
                     sizeHint = playStreams.firstOrNull()?.resolutions,
                 )
             }.onSuccess { detail = it }.onFailure { error = it.message ?: "Network error" }
@@ -135,7 +155,49 @@ fun DetailScreen(
         }
     }.distinctBy { it.subjectId }.sortedByDescending { it.original }
 
-    val detailUrl = detail?.streamUrl
+    val episodeCount = seasons.firstOrNull { it.se == activeSeason }?.maxEp ?: 0
+    val downloaded = DownloadStore.entries.any { it.title == movie.title }
+    val currentJob = downloadJob ?: DownloadStore.active.firstOrNull { it.title == movie.title }
+
+    fun request(se: Int, ep: Int, url: String, cookie: String) = PlaybackRequest(
+        title = movie.title,
+        streamUrl = url,
+        provider = movie.provider,
+        subjectId = activeSubjectId.takeIf { movie.provider == Provider.MovieBox },
+        resourceId = activeResourceId,
+        se = se,
+        ep = ep,
+        dubs = dubChoices,
+        cookie = cookie,
+    )
+
+    /** Fresh stream URL for the exact season/episode (mirror fallback included). */
+    suspend fun resolve(se: Int, ep: Int): Pair<String, String>? {
+        if (movie.provider != Provider.MovieBox) {
+            val url = detail?.streamUrl ?: return null
+            return url to ""
+        }
+        val rid = activeResourceId ?: return null
+        val client = SharedMovieBoxClient
+        val list = client.playStreams(activeSubjectId, rid, se = se, ep = ep).playableStreams()
+        val mirror = if (list.isEmpty()) client.resourceMirrors(activeSubjectId, se = se, ep = ep).firstOrNull() else null
+        val stream = list.firstOrNull()
+        val url = stream?.url ?: mirror?.playUrl ?: return null
+        val cookie = stream?.signCookie?.takeIf { it.isNotBlank() } ?: mirror?.signCookie.orEmpty()
+        return url to cookie
+    }
+
+    fun play(se: Int, ep: Int) {
+        scope.launch {
+            val resolved = resolve(se, ep)
+            if (resolved == null) {
+                playError = "Tidak ada stream untuk S${se}E$ep. Coba server atau audio lain."
+                return@launch
+            }
+            playError = null
+            onPlay(request(se, ep, resolved.first, resolved.second))
+        }
+    }
 
     Column(
         modifier
@@ -176,49 +238,44 @@ fun DetailScreen(
                     Text(info.movie.title, style = EditorialType.headlineLg, color = TextHeadline)
                     Spacer(Modifier.height(Spacing.xs))
                     Text(
-                        text = listOfNotNull(movie.year, info.sizeHint?.let { "MP4" }).joinToString(" · "),
+                        text = listOfNotNull(
+                            movie.year,
+                            extras?.resources?.size?.takeIf { it > 1 }?.let { "$it server" },
+                            if (episodeCount > 0) "S$activeSeason · $episodeCount eps" else null,
+                        ).joinToString(" · "),
                         style = EditorialType.caption,
                         color = TextSecondary,
                     )
 
                     Spacer(Modifier.height(Spacing.lg))
                     Row(horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
-                        if (detailUrl != null) {
-                            DarkPill("Play") {
-                                onPlay(
-                                    PlaybackRequest(
-                                        title = movie.title,
-                                        streamUrl = detailUrl,
-                                        provider = movie.provider,
-                                        subjectId = activeSubjectId.takeIf { movie.provider == Provider.MovieBox },
-                                        resourceId = activeResourceId,
-                                        dubs = dubChoices,
-                                    ),
-                                )
-                            }
-                        } else {
-                            DarkPill("No stream") {}
+                        DarkPill("Play") { play(activeSeason, 1) }
+                        val downloadLabel = when {
+                            currentJob?.status == DownloadStatus.Running -> "Downloading ${(currentJob.progress * 100).toInt()}%"
+                            currentJob?.status == DownloadStatus.Failed -> "Retry download"
+                            downloaded -> "Saved ✓"
+                            else -> "Download"
                         }
-                        DarkPill(
-                            when {
-                                downloading -> "Downloading ${(downloadProgress * 100).toInt()}%"
-                                downloaded -> "Saved ✓"
-                                else -> "Download"
-                            },
-                        ) {
-                            if (detailUrl != null && !downloading) {
+                        DarkPill(downloadLabel) {
+                            if (currentJob?.status != DownloadStatus.Running) {
                                 scope.launch {
-                                    downloading = true
-                                    downloaded = false
-                                    val entry = DownloadStore.download(info.movie.title, detailUrl) {
-                                        downloadProgress = it
+                                    val resolved = resolve(activeSeason, 1)
+                                    if (resolved == null) {
+                                        playError = "Tidak ada stream untuk di-download."
+                                    } else {
+                                        downloadJob = DownloadStore.start(
+                                            title = movie.title,
+                                            url = resolved.first,
+                                            headers = mediaHeaders(resolved.second),
+                                        )
                                     }
-                                    downloading = false
-                                    downloaded = entry != null
                                 }
                             }
                         }
-                        DarkPill("Cast") {}
+                    }
+                    currentJob?.takeIf { it.status == DownloadStatus.Failed }?.error?.let { message ->
+                        Spacer(Modifier.height(Spacing.xs))
+                        Text(message, style = EditorialType.caption, color = TextSecondary)
                     }
 
                     if (dubChoices.size > 1) {
@@ -231,6 +288,7 @@ fun DetailScreen(
                                     if (dub.subjectId != activeSubjectId) {
                                         activeSubjectId = dub.subjectId
                                         activeResourceId = null
+                                        activeSeason = 1
                                     }
                                 }
                             }
@@ -254,47 +312,26 @@ fun DetailScreen(
                         }
                     }
 
-                    val episodeCount = extras?.resources
-                        ?.firstOrNull { it.resourceId == activeResourceId }
-                        ?.totalEpisode
-                        ?.takeIf { it > 0 }
-                        ?: extras?.seNum
-                        ?: 0
-                    if (movie.provider == Provider.MovieBox && episodeCount > 0 && activeResourceId != null) {
-                        Spacer(Modifier.height(Spacing.lg))
-                        SectionEyebrow("Episodes")
-                        Spacer(Modifier.height(Spacing.md))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                            items((1..episodeCount.coerceAtMost(60)).toList()) { ep ->
-                                DarkPill("E$ep") {
-                                    scope.launch {
-                                        val client = SharedMovieBoxClient
-                                        val epStreams = client.playStreams(
-                                            activeSubjectId, activeResourceId!!, se = 1, ep = ep,
-                                        )
-                                        val epMirror = if (epStreams.isEmpty()) {
-                                            client.resourceMirrors(activeSubjectId, se = 1, ep = ep)
-                                                .firstOrNull()?.playUrl
-                                        } else null
-                                        val url = epStreams.firstOrNull()?.url ?: epMirror
-                                        if (url != null) {
-                                            playError = null
-                                            onPlay(
-                                                PlaybackRequest(
-                                                    title = movie.title,
-                                                    streamUrl = url,
-                                                    provider = movie.provider,
-                                                    subjectId = activeSubjectId,
-                                                    resourceId = activeResourceId,
-                                                    se = 1,
-                                                    ep = ep,
-                                                    dubs = dubChoices,
-                                                ),
-                                            )
-                                        } else {
-                                            playError = "Episode $ep tidak punya stream yang bisa diputar."
-                                        }
+                    if (movie.provider == Provider.MovieBox && seasons.isNotEmpty()) {
+                        if (seasons.size > 1) {
+                            Spacer(Modifier.height(Spacing.lg))
+                            SectionEyebrow("Season")
+                            Spacer(Modifier.height(Spacing.md))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                                items(seasons) { season ->
+                                    ChoicePill("S${season.se}", selected = season.se == activeSeason) {
+                                        activeSeason = season.se
                                     }
+                                }
+                            }
+                        }
+                        if (episodeCount > 0) {
+                            Spacer(Modifier.height(Spacing.lg))
+                            SectionEyebrow("Episode · S$activeSeason")
+                            Spacer(Modifier.height(Spacing.md))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                                items((1..episodeCount.coerceAtMost(100)).toList()) { ep ->
+                                    DarkPill("E$ep") { play(activeSeason, ep) }
                                 }
                             }
                         }

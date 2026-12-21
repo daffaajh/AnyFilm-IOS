@@ -101,11 +101,29 @@ fun parseMovieBoxPage(raw: String): List<Movie> = try {
     emptyList()
 }
 
-/** One row of the MovieBox home feed (`home/v2/get-list`). */
+/** One row of the MovieBox home feed (`tab-operating`). */
 data class MovieBoxSection(
     val title: String,
     val movies: List<Movie>,
 )
+
+/** One season of a series with its episode count (`season-info/v2`). */
+data class MovieBoxSeason(
+    val se: Int,
+    val maxEp: Int,
+)
+
+fun parseSeasons(raw: String): List<MovieBoxSeason> {
+    val root = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return emptyList()
+    val data = root["data"] as? JsonObject ?: root
+    val seasons = data["seasons"] as? JsonArray ?: return emptyList()
+    return seasons.mapNotNull { element ->
+        val obj = element as? JsonObject ?: return@mapNotNull null
+        val se = obj.number("se") ?: return@mapNotNull null
+        val maxEp = obj.number("maxEp") ?: 0
+        if (se <= 0 || maxEp <= 0) null else MovieBoxSeason(se, maxEp)
+    }
+}
 
 private fun JsonElement.textValue(): String? = when (this) {
     is JsonPrimitive -> content.takeIf { it.isNotBlank() && it != "null" }
@@ -162,18 +180,51 @@ data class PlayStream(
     val size: String = "",
     val duration: Int = 0,
     val codecName: String = "",
+    val signCookie: String = "",
     @SerialName("id") val id: String = "",
     @SerialName("streamId") val streamId: String = "",
 ) {
     val streamKey: String get() = id.ifEmpty { streamId }
-    val label: String
+
+    val resolution: Int
         get() = resolutions
             .split(',')
             .mapNotNull { it.trim().trimEnd('p', 'P').toIntOrNull() }
-            .maxOrNull()
-            ?.let { "${it}p" }
-            ?: format.ifBlank { "Auto" }
+            .filter { it in 1..4320 }
+            .maxOrNull() ?: 0
+
+    val label: String get() = resolution.takeIf { it > 0 }?.let { "${it}p" } ?: format.ifBlank { "Auto" }
+
+    val isH264: Boolean get() = codecName.equals("h264", true) || codecName.equals("avc", true)
 }
+
+private val PLACEHOLDER_MARKERS = listOf(
+    "macdn.aoneroom.com",
+    "b164fbfb4347792950bdfbfb563d39d9",
+    "please_update",
+    "update_app",
+)
+
+/**
+ * AVPlayer cannot play DASH manifests and the provider sometimes returns them,
+ * which shows as a black player with a ticking clock. Placeholder/anti-piracy
+ * URLs are equally useless.
+ */
+fun PlayStream.isPlayable(): Boolean {
+    val u = url.trim().lowercase()
+    if (!u.startsWith("http")) return false
+    if (format.equals("DASH", ignoreCase = true) || u.contains(".mpd")) return false
+    return PLACEHOLDER_MARKERS.none { u.contains(it) }
+}
+
+/** Keeps only streams AVPlayer can play, one per quality, best quality first (H.264 preferred). */
+fun List<PlayStream>.playableStreams(): List<PlayStream> =
+    filter { it.isPlayable() }
+        .sortedWith(
+            compareByDescending<PlayStream> { it.resolution }
+                .thenByDescending { if (it.isH264) 1 else 0 },
+        )
+        .distinctBy { it.resolution }
 
 fun parsePlayInfo(raw: String): PlayInfoData? = try {
     json.decodeFromString<PlayInfoResponse>(raw).data

@@ -13,6 +13,9 @@ import kotlinx.cinterop.ObjCAction
 import kotlinx.cinterop.useContents
 import kotlinx.coroutines.delay
 import platform.AVFoundation.AVPlayer
+import platform.AVFoundation.AVPlayerItem
+import platform.AVFoundation.AVPlayerItemStatusFailed
+import platform.AVFoundation.AVURLAsset
 import platform.AVFoundation.currentItem
 import platform.AVFoundation.currentTime
 import platform.AVFoundation.duration
@@ -20,6 +23,8 @@ import platform.AVFoundation.pause
 import platform.AVFoundation.play
 import platform.AVFoundation.rate
 import platform.AVFoundation.seekToTime
+import platform.AVFAudio.AVAudioSession
+import platform.AVFAudio.AVAudioSessionCategoryPlayback
 import platform.AVKit.AVPlayerViewController
 import platform.CoreMedia.CMTimeGetSeconds
 import platform.CoreMedia.CMTimeMakeWithSeconds
@@ -62,13 +67,35 @@ private fun syncState(controller: IosPlayerController) {
         if (!duration.isNaN() && duration > 0) {
             controller.state.durationMs = (duration * 1000).toLong()
         }
+        controller.state.errorMessage = when (item.status) {
+            AVPlayerItemStatusFailed -> item.error?.localizedDescription ?: "Playback gagal"
+            else -> null
+        }
     }
     controller.state.isPlaying = player.rate > 0f
 }
 
+/** Without an active playback audio session AVPlayer can render video silently. */
+private fun activateAudioSession() {
+    runCatching {
+        val session = AVAudioSession.sharedInstance()
+        session.setCategory(AVAudioSessionCategoryPlayback, null)
+        session.setActive(true, null)
+    }
+}
+
+private fun createPlayer(url: String, headers: Map<String, String>): AVPlayer {
+    activateAudioSession()
+    val nsUrl = mediaUrl(url)
+    if (headers.isEmpty()) return AVPlayer(uRL = nsUrl)
+    // AVURLAsset reads the media request headers from this options key.
+    val asset = AVURLAsset(nsUrl, mapOf("AVURLAssetHTTPHeaderFieldsKey" to headers))
+    return AVPlayer(AVPlayerItem(asset))
+}
+
 @Composable
-actual fun rememberPlayerController(url: String): PlayerController {
-    val controller = remember(url) { IosPlayerController(AVPlayer(uRL = mediaUrl(url))) }
+actual fun rememberPlayerController(url: String, headers: Map<String, String>): PlayerController {
+    val controller = remember(url, headers) { IosPlayerController(createPlayer(url, headers)) }
     LaunchedEffect(controller) {
         while (true) {
             syncState(controller)

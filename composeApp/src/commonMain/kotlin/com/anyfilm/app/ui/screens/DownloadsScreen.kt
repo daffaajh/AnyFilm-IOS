@@ -3,6 +3,7 @@ package com.anyfilm.app.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,15 +19,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.anyfilm.app.data.download.DownloadJob
+import com.anyfilm.app.data.download.DownloadStatus
 import com.anyfilm.app.data.download.DownloadStore
 import com.anyfilm.app.theme.CanvasDark
 import com.anyfilm.app.theme.EditorialType
+import com.anyfilm.app.theme.Graphite
 import com.anyfilm.app.theme.HairlineDark
 import com.anyfilm.app.theme.Spacing
 import com.anyfilm.app.theme.TextHeadline
+import com.anyfilm.app.theme.TextPrimary
 import com.anyfilm.app.theme.TextSecondary
 import com.anyfilm.app.ui.components.DarkPill
 import com.anyfilm.app.ui.components.SectionEyebrow
+import com.anyfilm.app.ui.formatBytes
+import com.anyfilm.app.ui.formatEta
 
 @Composable
 fun DownloadsScreen(
@@ -35,6 +43,7 @@ fun DownloadsScreen(
 ) {
     LaunchedEffect(Unit) { DownloadStore.load() }
     val entries = DownloadStore.entries
+    val active = DownloadStore.active
 
     Column(
         modifier
@@ -51,7 +60,19 @@ fun DownloadsScreen(
         }
         HorizontalDivider(color = HairlineDark)
 
-        if (entries.isEmpty()) {
+        if (active.isNotEmpty()) {
+            Column(Modifier.padding(horizontal = Spacing.lg)) {
+                Spacer(Modifier.height(Spacing.lg))
+                SectionEyebrow("In progress")
+                Spacer(Modifier.height(Spacing.sm))
+            }
+            active.forEach { job ->
+                ActiveDownloadRow(job)
+                HorizontalDivider(color = HairlineDark)
+            }
+        }
+
+        if (entries.isEmpty() && active.isEmpty()) {
             Column(Modifier.padding(horizontal = Spacing.lg)) {
                 Spacer(Modifier.height(Spacing.xxl))
                 SectionEyebrow("Storage")
@@ -65,7 +86,7 @@ fun DownloadsScreen(
                 )
                 Spacer(Modifier.height(Spacing.huge))
             }
-        } else {
+        } else if (entries.isNotEmpty()) {
             Column(Modifier.padding(horizontal = Spacing.lg)) {
                 Spacer(Modifier.height(Spacing.lg))
                 SectionEyebrow("Offline library")
@@ -82,7 +103,7 @@ fun DownloadsScreen(
                         Text(entry.title, style = EditorialType.headlineSm, color = TextHeadline)
                         Spacer(Modifier.height(Spacing.xxs))
                         Text(
-                            text = "${entry.sizeBytes / (1024 * 1024)} MB · offline",
+                            text = "${formatBytes(entry.sizeBytes)} · offline",
                             style = EditorialType.caption,
                             color = TextSecondary,
                         )
@@ -103,3 +124,63 @@ fun DownloadsScreen(
         }
     }
 }
+
+@Composable
+private fun ActiveDownloadRow(job: DownloadJob) {
+    Column(Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.md)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(job.title, style = EditorialType.headlineSm, color = TextHeadline)
+                Spacer(Modifier.height(Spacing.xxs))
+                Text(
+                    text = when (job.status) {
+                        DownloadStatus.Running -> buildString {
+                            append("${(job.progress * 100).toInt()}% · ")
+                            append(formatBytes(job.bytesReceived))
+                            if (job.totalBytes > 0) append(" / ${formatBytes(job.totalBytes)}")
+                            if (job.speedBytesPerSec > 0) append(" · ${formatBytes(job.speedBytesPerSec)}/s")
+                            if (job.etaSeconds >= 0) append(" · sisa ${formatEta(job.etaSeconds)}")
+                        }
+                        DownloadStatus.Failed -> job.error ?: "Download gagal"
+                        DownloadStatus.Completed -> "Selesai"
+                    },
+                    style = EditorialType.caption,
+                    color = TextSecondary,
+                )
+            }
+            when (job.status) {
+                DownloadStatus.Running -> Text(
+                    text = "✕",
+                    style = EditorialType.bodySm,
+                    color = TextSecondary,
+                    modifier = Modifier.clickable { job.cancel() },
+                )
+                DownloadStatus.Failed -> Row(horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
+                    DarkPill("Retry") {
+                        DownloadStore.start(job.title, job.url, job.headers)
+                        DownloadStore.dismiss(job)
+                    }
+                    Text(
+                        text = "✕",
+                        style = EditorialType.bodySm,
+                        color = TextSecondary,
+                        modifier = Modifier.clickable { DownloadStore.dismiss(job) },
+                    )
+                }
+                DownloadStatus.Completed -> {}
+            }
+        }
+        if (job.status == DownloadStatus.Running) {
+            Spacer(Modifier.height(Spacing.sm))
+            Box(Modifier.fillMaxWidth().height(2.dp).background(Graphite)) {
+                Box(
+                    Modifier
+                        .fillMaxWidth(job.progress.coerceIn(0f, 1f))
+                        .height(2.dp)
+                        .background(TextPrimary),
+                )
+            }
+        }
+    }
+}
+

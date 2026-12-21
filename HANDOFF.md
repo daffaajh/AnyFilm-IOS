@@ -58,6 +58,10 @@ Target iOS **hanya** dideklarasikan saat host macOS, jadi compile iOS terjadi di
 - **Subtitle & dubbing picker**: chip Audio (dub) dan Server (resourceDetector) di Detail; picker subtitle + ganti dub + overlay subtitle di Player (overlay tampil di mode embedded; saat fullscreen AVKit yang menutupinya); caption dari play-info, `get-ext-captions`, `get-stream-captions`
 - **Download background**: assertion `beginBackgroundTask` selama transfer + staging file `.part` (lihat batasan di bawah)
 - **Quality switch**: chip kualitas dari stream list, posisi playback dipertahankan saat ganti kualitas
+- **Season & episode picker**: `season-info/v2` (S1 24 ep, S2 23 ep, S3 12 ep …), Play/Download selalu resolve untuk se/ep aktif
+- **Filter stream tidak bisa diputar**: DASH `.mpd` dan URL placeholder dibuang, fallback ke `resource/v2`
+- **Download manager**: job global (lanjut saat pindah halaman), percent/MB/kecepatan/ETA di halaman Downloads, cancel/retry, header cookie/Referer
+- **AirPlay / cast**: `AVRoutePickerView` native di player
 - **Notifikasi iOS (best effort)**: permission + notifikasi lokal saat download selesai; tombol test di Profile
 - Polish: icon final (AF block), error state + retry di Home/Search/Detail/Player, dokumen ini
 
@@ -77,6 +81,14 @@ Target iOS **hanya** dideklarasikan saat host macOS, jadi compile iOS terjadi di
 - `play-info/v2` sering kosong untuk film → fallback `resource/v2` (sudah diimplementasikan)
 - `resourceDetectors[].resourceId` bisa negatif — regex harus `(-?\d+)`
 - Item trending dibungkus `{"subject": {...}}`; item search flat → parser menangani keduanya
+
+### Streaming / playback (diverifikasi live)
+- **Play-info bisa mengembalikan `format: "DASH"` (URL `.mpd`, HEVC)**. AVPlayer tidak bisa memutar MPD → tampilan hitam tanpa gambar/suara tapi jam jalan. Selalu filter `isPlayable()` (`playableStreams()`), lalu fallback ke `resource/v2`.
+- `play-info` stream punya `signCookie` (kadang berisi `Edge-Cache-Cookie=urlprefix=…`). CDN bisa membalas 429 tanpa Referer/cookie → teruskan lewat `mediaHeaders()` ke AVURLAsset (`AVURLAssetHTTPHeaderFieldsKey`) dan ke request download.
+- Stream bisa `format: MP4` + `codecName: h264`/`hevc`, `resolutions: "360,480,720"`, `size`, `duration` (detik), `id`/`streamId` untuk caption.
+- Konfigurasi `AVAudioSession` (category playback + active) perlu dilakukan sebelum playback, kalau tidak AVPlayer bisa memutar video tanpa suara.
+- Home feed memakai `GET /wefeed-mobile-bff/tab-operating?tabId=&page=&pageSize=`: tab 2 film, 5 serial, 8 anime, 29 Indonesia. `POST /home/v2/get-list` di BFF mobile membalas 404.
+- `GET /wefeed-mobile-bff/subject-api/season-info/v2?subjectId=` → `data.seasons[] = {se, maxEp, resolutions:[{resolution, epNum}]}`.
 
 ### Subtitle / dubbing (diverifikasi live)
 - `data.dubs[]` di detail: `{subjectId, lanName, original}`. **Setiap dub adalah subject penuh** — untuk memutar dub, panggil detail subject dub itu untuk `resourceId`/`seNum` sendiri lalu play-info dengan subjectId dub.
@@ -108,6 +120,9 @@ Target iOS **hanya** dideklarasikan saat host macOS, jadi compile iOS terjadi di
 - `LocalDohProxyTest`: CONNECT + TLS ke MovieBox via DoH
 - `MovieBoxClientTest`: API live (trending, search, detail, play streams / mirror)
 - `MovieBoxCaptionsTest`: detail extras (dubs/resources), stream list, caption endpoints live
-- `MovieBoxModelsTest`: parser detail/dubs/caption/play-info (offline)
+- `MovieBoxHomeTest`: home feed `tab-operating` live
+- `MovieBoxModelsTest`: parser detail/dubs/caption/play-info, filter DASH/placeholder, season-info (offline)
+- `MediaHeadersTest`: cookie → Referer/Origin/Cookie (offline)
 - `SubtitleParserTest`: SRT + WebVTT → cue (offline)
+- `SearchRankingTest`: dedupe + ranking hasil search (offline)
 - `DownloadStoreTest`: unduh → file ada (tanpa `.part`) → hapus

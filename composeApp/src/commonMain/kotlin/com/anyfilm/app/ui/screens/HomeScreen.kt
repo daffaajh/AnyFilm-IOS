@@ -31,6 +31,7 @@ import com.anyfilm.app.ui.components.ErrorBlock
 import com.anyfilm.app.ui.components.LeadStory
 import com.anyfilm.app.ui.components.LoadingBlock
 import com.anyfilm.app.ui.components.Masthead
+import com.anyfilm.app.ui.components.MostPopularRow
 import com.anyfilm.app.ui.components.PosterCard
 import com.anyfilm.app.ui.components.SectionEyebrow
 import com.anyfilm.app.ui.components.TrendingStrip
@@ -106,23 +107,41 @@ fun HomeScreen(
                     }
                 }
 
-                sections.take(10).forEach { section ->
-                    Column(Modifier.padding(horizontal = Spacing.lg)) {
-                        Spacer(Modifier.height(Spacing.xxl))
-                        SectionEyebrow(section.title)
-                        Spacer(Modifier.height(Spacing.lg))
-                    }
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(Spacing.md),
-                        contentPadding = PaddingValues(horizontal = Spacing.lg),
-                    ) {
-                        items(section.movies, key = { it.id }) { item ->
-                            PosterCard(
+                sections.take(9).forEachIndexed { index, section ->
+                    if (index == 1) {
+                        // Editorial break: one section becomes a ranked column.
+                        Column(Modifier.padding(horizontal = Spacing.lg)) {
+                            Spacer(Modifier.height(Spacing.xxl))
+                            SectionEyebrow(section.title)
+                            Spacer(Modifier.height(Spacing.sm))
+                        }
+                        section.movies.take(8).forEachIndexed { rank, item ->
+                            MostPopularRow(
+                                rank = rank + 1,
                                 title = item.title,
                                 meta = item.year ?: "MovieBox",
-                                posterUrl = item.posterUrl,
+                                modifier = Modifier.padding(horizontal = Spacing.lg),
                                 onClick = { onOpen(item) },
                             )
+                        }
+                    } else {
+                        Column(Modifier.padding(horizontal = Spacing.lg)) {
+                            Spacer(Modifier.height(Spacing.xxl))
+                            SectionEyebrow(section.title)
+                            Spacer(Modifier.height(Spacing.lg))
+                        }
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(Spacing.md),
+                            contentPadding = PaddingValues(horizontal = Spacing.lg),
+                        ) {
+                            items(section.movies, key = { it.id }) { item ->
+                                PosterCard(
+                                    title = item.title,
+                                    meta = item.year ?: "MovieBox",
+                                    posterUrl = item.posterUrl,
+                                    onClick = { onOpen(item) },
+                                )
+                            }
                         }
                     }
                 }
