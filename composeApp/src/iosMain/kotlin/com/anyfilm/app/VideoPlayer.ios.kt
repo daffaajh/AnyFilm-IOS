@@ -105,8 +105,10 @@ private class IosPlayerController(
         retiredItem = null
     }
 
+    private var desiredRate = 1f
+
     override fun play() {
-        player.play()
+        player.rate = desiredRate.takeIf { it > 0f } ?: 1f
     }
 
     override fun pause() {
@@ -115,6 +117,11 @@ private class IosPlayerController(
 
     override fun seekTo(positionMs: Long) {
         player.seekToTime(CMTimeMakeWithSeconds(positionMs / 1000.0, 600))
+    }
+
+    override fun setRate(rate: Float) {
+        desiredRate = rate.coerceIn(0.25f, 4f)
+        if (player.rate > 0f) player.rate = desiredRate
     }
 
     override fun setPreferredResolution(height: Int) {
@@ -211,6 +218,7 @@ actual fun rememberPlayerController(url: String, headers: Map<String, String>): 
 private class DoubleTapTarget(private val controller: PlayerController) : NSObject() {
     @ObjCAction
     fun onDoubleTap(recognizer: UITapGestureRecognizer) {
+        if (!controller.state.gesturesEnabled) return
         val view = recognizer.view ?: return
         val x = recognizer.locationInView(view).useContents { this.x }
         val width = view.bounds.useContents { size.width }

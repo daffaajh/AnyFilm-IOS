@@ -19,6 +19,9 @@ class PlayerUiState {
 
     /** Decoded video dimensions ("1280×720") or "audio-only" when there is no video track. */
     var videoSize by mutableStateOf("")
+
+    /** False while the player is locked (gestures ignored). */
+    var gesturesEnabled by mutableStateOf(true)
 }
 
 /**
@@ -30,6 +33,7 @@ interface PlayerController {
     fun play()
     fun pause()
     fun seekTo(positionMs: Long)
+    fun setRate(rate: Float)
 
     /**
      * Caps adaptive (HLS) playback to at most [height] pixels tall.

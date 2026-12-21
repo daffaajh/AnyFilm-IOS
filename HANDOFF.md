@@ -49,7 +49,7 @@ Target iOS **hanya** dideklarasikan saat host macOS, jadi compile iOS terjadi di
 - Scaffold KMP (Compose Multiplatform), target iOS + desktop preview
 - Design system **Al Jazeera (dark polarity)** di `theme/` (token exact dari `DESIGN.md`)
 - Navigasi: back stack + bottom bar (Home / Search / Downloads / Profile), Detail, Player
-- Player: AVPlayer (UIKit interop), PiP, landscape, HUD gesture (double-tap kiri/kanan = ±10s, tengah = play/pause), seek bar, play/pause/skip
+- Player: AVPlayer (UIKit interop), PiP, landscape, HUD gesture (double-tap kiri/kanan = ±10s, tengah = play/pause), seek bar, play/pause/skip, speed 0.5–2x, lock layar, offset subtitle, lewati intro (data AniFam), pengaturan gaya subtitle (ukuran/bold/opacity/warna)
 - Provider **Internet Archive**: home/search/detail + stream MP4
 - Provider **MovieBox**: signed request, visitor token, trending, search, detail, play-info, mirror fallback, web contract
 - Provider **AniFam**: home anime, search, detail, episode grid, track sub/dub, play HLS (header Referer/Origin diteruskan), subtitle dari respons play

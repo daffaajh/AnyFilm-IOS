@@ -103,6 +103,8 @@ fun AniFamDetailScreen(
                         cookie = source.headers.entries.joinToString("; ") { "${it.key}=${it.value}" },
                         posterUrl = movie.posterUrl,
                         initialSubtitles = source.subtitles.map { PlaybackSubtitle(it.label, it.url) },
+                        introStartSec = source.skipIntro?.first,
+                        introEndSec = source.skipIntro?.second,
                     ),
                 )
             }.onFailure { playError = it.message ?: "Gagal memutar episode" }

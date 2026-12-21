@@ -120,6 +120,9 @@ fun PlayerScreen(
     var hlsVariants by remember(request) { mutableStateOf<List<HlsVariant>>(emptyList()) }
     var preferredHeight by remember(request) { mutableStateOf(0) }
     var subtitleStyle by remember { mutableStateOf(SubtitleStyleStore.load()) }
+    var speed by remember(request) { mutableStateOf(1f) }
+    var locked by remember(request) { mutableStateOf(false) }
+    var subtitleOffsetMs by remember(request) { mutableStateOf(0L) }
     val cellular = remember { isCellularNetwork() }
     val scope = rememberCoroutineScope()
 
@@ -372,7 +375,7 @@ fun PlayerScreen(
                 modifier = Modifier.fillMaxSize(),
                 controller = controller,
                 // Rendered natively inside AVKit so it also survives fullscreen.
-                subtitleText = cues.cueAt(controller.state.positionMs)?.text,
+                subtitleText = cues.cueAt(controller.state.positionMs - subtitleOffsetMs)?.text,
                 subtitleStyle = subtitleStyle,
             )
             controller.state.gestureLabel?.let { label ->
@@ -394,6 +397,18 @@ fun PlayerScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = Spacing.lg),
         ) {
+            if (locked) {
+                Spacer(Modifier.height(Spacing.lg))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Player terkunci", style = EditorialType.bodySm, color = TextSecondary)
+                    Spacer(Modifier.weight(1f))
+                    DarkPill("Buka kunci") {
+                        locked = false
+                        controller.state.gesturesEnabled = true
+                    }
+                }
+                Spacer(Modifier.height(Spacing.huge))
+            } else {
             Spacer(Modifier.height(Spacing.lg))
             Text(request.title, style = EditorialType.headlineMd, color = TextHeadline)
             Spacer(Modifier.height(Spacing.xxs))
@@ -463,6 +478,39 @@ fun PlayerScreen(
                 Spacer(Modifier.weight(1f))
                 Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
                     AirPlayButton(Modifier.size(28.dp))
+                }
+            }
+
+            Spacer(Modifier.height(Spacing.md))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                DarkPill("Lock") {
+                    locked = true
+                    controller.state.gesturesEnabled = false
+                }
+                val introStart = request.introStartSec
+                val introEnd = request.introEndSec
+                if (introStart != null && introEnd != null &&
+                    controller.state.positionMs in (introStart * 1000L)..(introEnd * 1000L)
+                ) {
+                    DarkPill("Lewati intro") { controller.seekTo(introEnd * 1000L) }
+                }
+            }
+
+            Spacer(Modifier.height(Spacing.md))
+            Text("Speed", style = EditorialType.labelBlack, color = TextSecondary)
+            Spacer(Modifier.height(Spacing.xs))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                items(listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)) { value ->
+                    ChoicePill(
+                        text = if (value == 1f) "1x" else "${value}x",
+                        selected = speed == value,
+                    ) {
+                        speed = value
+                        controller.setRate(value)
+                    }
                 }
             }
 
@@ -616,10 +664,17 @@ fun PlayerScreen(
             }
             Spacer(Modifier.height(Spacing.xs))
             Text(
-                text = "${subtitleStyle.fontSize}pt · ${(subtitleStyle.backgroundAlpha * 100).toInt()}% background",
+                text = "${subtitleStyle.fontSize}pt · ${(subtitleStyle.backgroundAlpha * 100).toInt()}% background · " +
+                    "offset ${subtitleOffsetMs / 1000.0}s",
                 style = EditorialType.caption,
                 color = TextSecondary,
             )
+            Spacer(Modifier.height(Spacing.sm))
+            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                DarkPill("−0.5s") { subtitleOffsetMs -= 500 }
+                DarkPill("+0.5s") { subtitleOffsetMs += 500 }
+                DarkPill("Reset") { subtitleOffsetMs = 0 }
+            }
 
             if (dubs.size > 1) {
                 Spacer(Modifier.height(Spacing.lg))
@@ -644,6 +699,7 @@ fun PlayerScreen(
             Spacer(Modifier.height(Spacing.xl))
             DarkPill("Back to detail") { onBack() }
             Spacer(Modifier.height(Spacing.huge))
+            }
         }
     }
 }

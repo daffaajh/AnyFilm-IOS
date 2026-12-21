@@ -26,6 +26,10 @@ private class DesktopPlayerController : PlayerController {
         state.positionMs = positionMs
     }
 
+    override fun setRate(rate: Float) {
+        // Desktop preview has no real playback.
+    }
+
     override fun setPreferredResolution(height: Int) {
         // Desktop preview has no real playback or adaptive stream.
     }

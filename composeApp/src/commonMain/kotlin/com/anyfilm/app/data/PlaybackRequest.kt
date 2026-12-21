@@ -32,4 +32,7 @@ data class PlaybackRequest(
     val localSubtitleFile: String = "",
     /** Subtitles already known from the provider (before the player's own scan). */
     val initialSubtitles: List<PlaybackSubtitle> = emptyList(),
+    /** Intro range in seconds (AniFam skip data) for the "Lewati intro" action. */
+    val introStartSec: Int? = null,
+    val introEndSec: Int? = null,
 )
