@@ -2,14 +2,20 @@ package com.anyfilm.app.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -26,8 +32,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import com.anyfilm.app.data.ArchiveApi
 import com.anyfilm.app.data.DubOption
 import com.anyfilm.app.data.Movie
@@ -48,6 +54,7 @@ import com.anyfilm.app.data.provider.playableStreams
 import com.anyfilm.app.theme.CanvasDark
 import com.anyfilm.app.theme.EditorialType
 import com.anyfilm.app.theme.HairlineDark
+import com.anyfilm.app.theme.LiveRed
 import com.anyfilm.app.theme.Spacing
 import com.anyfilm.app.theme.TextHeadline
 import com.anyfilm.app.theme.TextSecondary
@@ -55,7 +62,7 @@ import com.anyfilm.app.ui.components.ChoicePill
 import com.anyfilm.app.ui.components.DarkPill
 import com.anyfilm.app.ui.components.ErrorBlock
 import com.anyfilm.app.ui.components.LoadingBlock
-import com.anyfilm.app.ui.components.MediaThumb
+import com.anyfilm.app.ui.components.NetworkImage
 import com.anyfilm.app.ui.components.PosterCard
 import com.anyfilm.app.ui.components.SectionEyebrow
 import com.anyfilm.app.ui.formatBytes
@@ -264,12 +271,13 @@ fun DetailScreen(
                 val info = detail!!
                 Column(Modifier.padding(horizontal = Spacing.lg)) {
                     Spacer(Modifier.height(Spacing.lg))
-                    MediaThumb(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RectangleShape,
-                        imageUrl = info.movie.posterUrl,
-                        label = movie.year,
-                    )
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        NetworkImage(
+                            url = info.movie.posterUrl,
+                            modifier = Modifier.width(180.dp).aspectRatio(2f / 3f),
+                            contentDescription = info.movie.title,
+                        )
+                    }
                     Spacer(Modifier.height(Spacing.lg))
                     Text(info.movie.title, style = EditorialType.headlineLg, color = TextHeadline)
                     Spacer(Modifier.height(Spacing.xs))
@@ -430,8 +438,11 @@ fun DetailScreen(
                             Spacer(Modifier.height(Spacing.lg))
                             SectionEyebrow("Episode · S$activeSeason")
                             Spacer(Modifier.height(Spacing.md))
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                                items((1..episodeCount.coerceAtMost(100)).toList()) { ep ->
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                                verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+                            ) {
+                                (1..episodeCount.coerceAtMost(100)).forEach { ep ->
                                     ChoicePill("E$ep", selected = ep == selectedEpisode) {
                                         selectedEpisode = ep
                                         play(activeSeason, ep)
@@ -443,7 +454,11 @@ fun DetailScreen(
 
                     playError?.let { message ->
                         Spacer(Modifier.height(Spacing.sm))
-                        Text(message, style = EditorialType.caption, color = TextSecondary)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(6.dp).background(LiveRed, CircleShape))
+                            Spacer(Modifier.width(Spacing.xs))
+                            Text(message, style = EditorialType.caption, color = TextSecondary)
+                        }
                     }
 
                     if (info.description.isNotBlank()) {

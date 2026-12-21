@@ -217,8 +217,7 @@ fun PlayerScreen(
     Column(
         modifier
             .fillMaxSize()
-            .background(CanvasDark)
-            .verticalScroll(rememberScrollState()),
+            .background(CanvasDark),
     ) {
         Row(
             modifier = Modifier
@@ -266,7 +265,12 @@ fun PlayerScreen(
             }
         }
 
-        Column(Modifier.padding(horizontal = Spacing.lg)) {
+        Column(
+            Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = Spacing.lg),
+        ) {
             Spacer(Modifier.height(Spacing.lg))
             Text(request.title, style = EditorialType.headlineMd, color = TextHeadline)
             Spacer(Modifier.height(Spacing.xxs))
@@ -332,7 +336,9 @@ fun PlayerScreen(
                     color = TextSecondary,
                 )
                 Spacer(Modifier.weight(1f))
-                AirPlayButton(Modifier.size(28.dp))
+                Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                    AirPlayButton(Modifier.size(28.dp))
+                }
             }
 
             val duration = controller.state.durationMs
@@ -463,7 +469,12 @@ private fun mergeDubOptions(current: List<DubOption>, extrasDubs: List<MovieBoxD
 
 private fun formatTime(ms: Long): String {
     val total = (ms / 1000).coerceAtLeast(0)
-    val minutes = total / 60
+    val hours = total / 3600
+    val minutes = (total % 3600) / 60
     val seconds = total % 60
-    return "$minutes:${seconds.toString().padStart(2, '0')}"
+    return if (hours > 0) {
+        "$hours:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}"
+    } else {
+        "$minutes:${seconds.toString().padStart(2, '0')}"
+    }
 }

@@ -26,10 +26,10 @@ import com.anyfilm.app.data.provider.MovieBoxSection
 import com.anyfilm.app.data.provider.SharedMovieBoxClient
 import com.anyfilm.app.theme.CanvasDark
 import com.anyfilm.app.theme.Spacing
-import com.anyfilm.app.ui.components.BreakingBand
+import com.anyfilm.app.ui.components.CaptionStrip
+import com.anyfilm.app.ui.components.EditorialSkeleton
 import com.anyfilm.app.ui.components.ErrorBlock
-import com.anyfilm.app.ui.components.LeadStory
-import com.anyfilm.app.ui.components.LoadingBlock
+import com.anyfilm.app.ui.components.HeroStory
 import com.anyfilm.app.ui.components.Masthead
 import com.anyfilm.app.ui.components.MostPopularRow
 import com.anyfilm.app.ui.components.PosterCard
@@ -88,20 +88,24 @@ fun HomeScreen(
     ) {
         Masthead(onSearch = onSearch)
         TrendingStrip(TrendingTopics)
-        BreakingBand("Film Indonesia, drama Korea, anime & film publik Internet Archive")
+        CaptionStrip(
+            label = "Katalog",
+            text = "Film Indonesia, drama Korea, anime & film publik Internet Archive",
+        )
 
         when {
-            loading -> LoadingBlock()
+            loading -> EditorialSkeleton()
             error != null -> ErrorBlock(error!!) { reload++ }
             else -> {
                 val lead = sections.firstOrNull()?.movies?.firstOrNull()
                 if (lead != null) {
                     Column(Modifier.padding(horizontal = Spacing.lg)) {
                         Spacer(Modifier.height(Spacing.xl))
-                        LeadStory(
+                        HeroStory(
+                            kicker = "Utama",
                             title = lead.title,
                             meta = listOfNotNull(lead.year, "MovieBox").joinToString(" · "),
-                            imageUrl = lead.posterUrl,
+                            posterUrl = lead.posterUrl,
                             onClick = { onOpen(lead) },
                         )
                     }
@@ -125,6 +129,9 @@ fun HomeScreen(
                             )
                         }
                     } else {
+                        // The first rail skips the item already shown as the hero.
+                        val railItems = if (index == 0 && lead != null) section.movies.drop(1) else section.movies
+                        if (railItems.isEmpty()) return@forEachIndexed
                         Column(Modifier.padding(horizontal = Spacing.lg)) {
                             Spacer(Modifier.height(Spacing.xxl))
                             SectionEyebrow(section.title)
@@ -134,7 +141,7 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(Spacing.md),
                             contentPadding = PaddingValues(horizontal = Spacing.lg),
                         ) {
-                            items(section.movies, key = { it.id }) { item ->
+                            items(railItems, key = { it.id }) { item ->
                                 PosterCard(
                                     title = item.title,
                                     meta = item.year ?: "MovieBox",

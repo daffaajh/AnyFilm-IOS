@@ -83,8 +83,6 @@ fun Masthead(modifier: Modifier = Modifier, onSearch: () -> Unit = {}) {
                 letterSpacing = 1.sp,
             )
             Spacer(Modifier.weight(1f))
-            LiveBadge()
-            Spacer(Modifier.width(Spacing.md))
             DarkPill("Search", onClick = onSearch)
         }
         HorizontalDivider(color = HairlineDark)
@@ -133,6 +131,34 @@ fun BreakingBand(text: String, modifier: Modifier = Modifier) {
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+/**
+ * Calm caption strip for catalog surfaces that are not actually live: an
+ * uppercase section label, one line of context, and a closing hairline.
+ * LiveBadge / BreakingBand stay reserved for real live state.
+ */
+@Composable
+fun CaptionStrip(label: String, text: String, modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Spacing.lg, vertical = Spacing.sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(label.uppercase(), style = EditorialType.labelBlack, color = TextHeadline)
+            Spacer(Modifier.width(Spacing.md))
+            Text(
+                text = text,
+                style = EditorialType.bodySm,
+                color = TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        HorizontalDivider(color = HairlineDark)
     }
 }
 
@@ -261,6 +287,101 @@ fun LeadStory(title: String, meta: String, modifier: Modifier = Modifier, imageU
         Text(title, style = EditorialType.headlineLg, color = TextHeadline)
         Spacer(Modifier.height(Spacing.xs))
         Text(meta, style = EditorialType.caption, color = TextSecondary)
+    }
+}
+
+/**
+ * Editorial hero: a 2:3 poster on the left (~40% of the row) with the headline
+ * and metadata stacked on the right, closed by a hairline. Poster art stays
+ * square-cornered per DESIGN.md.
+ */
+@Composable
+fun HeroStory(
+    title: String,
+    meta: String,
+    modifier: Modifier = Modifier,
+    kicker: String? = null,
+    posterUrl: String? = null,
+    onClick: () -> Unit = {},
+) {
+    Column(modifier.clickable(onClick = onClick)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = Spacing.lg),
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(0.4f)
+                    .aspectRatio(2f / 3f)
+                    .background(SurfaceHigher),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (posterUrl != null) {
+                    NetworkImage(url = posterUrl, modifier = Modifier.fillMaxSize())
+                } else {
+                    PlayMark(Modifier.size(28.dp), tint = Slate)
+                }
+            }
+            Spacer(Modifier.width(Spacing.lg))
+            Column(Modifier.weight(0.6f)) {
+                if (kicker != null) {
+                    Text(kicker.uppercase(), style = EditorialType.labelBlack, color = TextSecondary)
+                    Spacer(Modifier.height(Spacing.sm))
+                }
+                Text(
+                    text = title,
+                    style = EditorialType.headlineMd,
+                    color = TextHeadline,
+                    maxLines = 5,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(Spacing.sm))
+                Text(meta, style = EditorialType.caption, color = TextSecondary)
+            }
+        }
+        HorizontalDivider(color = HairlineDark)
+    }
+}
+
+/**
+ * Quiet loading state for editorial surfaces: flat SurfaceHigher blocks with
+ * short Graphite text bars. No gradient, no shadow.
+ */
+@Composable
+fun EditorialSkeleton(modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = Spacing.lg, vertical = Spacing.xl)) {
+            Box(
+                Modifier
+                    .weight(0.4f)
+                    .aspectRatio(2f / 3f)
+                    .background(SurfaceHigher),
+            )
+            Spacer(Modifier.width(Spacing.lg))
+            Column(Modifier.weight(0.6f)) {
+                Box(Modifier.fillMaxWidth(0.92f).height(22.dp).background(SurfaceHigher))
+                Spacer(Modifier.height(Spacing.sm))
+                Box(Modifier.fillMaxWidth(0.7f).height(22.dp).background(SurfaceHigher))
+                Spacer(Modifier.height(Spacing.md))
+                Box(Modifier.fillMaxWidth(0.45f).height(10.dp).background(Graphite))
+            }
+        }
+        HorizontalDivider(color = HairlineDark)
+        Row(
+            modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.lg),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.md),
+        ) {
+            repeat(3) {
+                Column(Modifier.weight(1f)) {
+                    Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).background(SurfaceHigher))
+                    Spacer(Modifier.height(Spacing.sm))
+                    Box(Modifier.fillMaxWidth(0.85f).height(10.dp).background(Graphite))
+                    Spacer(Modifier.height(Spacing.xs))
+                    Box(Modifier.fillMaxWidth(0.5f).height(8.dp).background(Graphite))
+                }
+            }
+        }
     }
 }
 

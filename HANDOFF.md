@@ -63,7 +63,8 @@ Target iOS **hanya** dideklarasikan saat host macOS, jadi compile iOS terjadi di
 - **Subtitle multi-sumber**: subtitle juga diambil dari stream caption subject dub (English/Indonesian/…), bukan cuma subject yang sedang diputar
 - **Download manager**: sheet pilihan resolusi + ukuran + estimasi waktu, job global (lanjut saat pindah halaman), antrean 2 paralel, pause/resume/retry/cancel, resume HTTP Range + checkpoint, persist job (restore sebagai Paused), percent/MB/kecepatan/ETA di halaman Downloads, header cookie/Referer, dialog delete
 - **AirPlay / cast**: `AVRoutePickerView` native di player
-- **Notifikasi iOS (best effort)**: permission + notifikasi lokal saat download selesai; tombol test di Profile
+- **Notifikasi iOS (best effort)**: permission + status izin di Profile + banner foreground (AppDelegate Swift) + notifikasi saat download selesai/gagal; tombol test di Profile
+- **UI editorial**: hero 2:3 + skeleton di Home, bottom bar Amber + badge download, Search dengan state terpisah (no-results vs error), Player dengan video pinned, Detail dengan poster 2:3 + grid episode, Profile hub dengan storage & status notifikasi
 - Polish: icon final (AF block), error state + retry di Home/Search/Detail/Player, dokumen ini
 
 ### Berikutnya (urutan)

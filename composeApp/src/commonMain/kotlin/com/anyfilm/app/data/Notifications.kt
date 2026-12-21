@@ -4,4 +4,11 @@ package com.anyfilm.app.data
 expect object Notifications {
     fun requestPermission()
     fun notify(title: String, body: String)
+
+    /**
+     * Reads the current permission state and reports a short Indonesian label
+     * ("Diizinkan", "Ditolak", "Belum diminta", "Provisional"). On iOS the
+     * callback is delivered on the main queue so it can drive Compose state.
+     */
+    fun authorizationStatus(onResult: (String) -> Unit)
 }

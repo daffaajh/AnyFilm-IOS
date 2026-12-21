@@ -5,4 +5,8 @@ actual object Notifications {
     actual fun notify(title: String, body: String) {
         println("[$title] $body")
     }
+
+    actual fun authorizationStatus(onResult: (String) -> Unit) {
+        onResult("Tidak didukung di desktop")
+    }
 }

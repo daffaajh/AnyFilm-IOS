@@ -2,6 +2,7 @@ package com.anyfilm.app.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,7 +10,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -17,19 +20,30 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.anyfilm.app.data.download.DownloadStatus
+import com.anyfilm.app.data.download.DownloadStore
+import com.anyfilm.app.theme.Amber
 import com.anyfilm.app.theme.CanvasDark
 import com.anyfilm.app.theme.EditorialType
 import com.anyfilm.app.theme.HairlineDark
-import com.anyfilm.app.theme.JazeeraOrange
+import com.anyfilm.app.theme.Ink
 import com.anyfilm.app.theme.Spacing
 import com.anyfilm.app.theme.TextHeadline
 import com.anyfilm.app.theme.TextSecondary
 
 private val Tabs = listOf("Home", "Search", "Downloads", "Profile")
+private const val DownloadsTab = 2
 
-/** Flat editorial tab bar: orange marker bar over the active label, hairline rule above. */
+/** Flat editorial tab bar: amber marker over the active label (the network
+ *  active token), hairline rule above, small count badge on Downloads. */
 @Composable
 fun BottomBar(activeIndex: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+    // Read the shared store here so the badge stays live without changing the
+    // app shell's call site.
+    val activeDownloads = DownloadStore.active.count {
+        it.status == DownloadStatus.Running || it.status == DownloadStatus.Queued
+    }
     Column(modifier.fillMaxWidth()) {
         HorizontalDivider(color = HairlineDark)
         Row(
@@ -48,14 +62,31 @@ fun BottomBar(activeIndex: Int, onSelect: (Int) -> Unit, modifier: Modifier = Mo
                         Modifier
                             .width(24.dp)
                             .height(2.dp)
-                            .background(if (active) JazeeraOrange else Color.Transparent),
+                            .background(if (active) Amber else Color.Transparent),
                     )
                     Spacer(Modifier.height(Spacing.sm))
-                    Text(
-                        text = label,
-                        style = EditorialType.caption,
-                        color = if (active) TextHeadline else TextSecondary,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                    ) {
+                        Text(
+                            text = label,
+                            style = EditorialType.caption,
+                            color = if (active) Amber else TextSecondary,
+                        )
+                        if (index == DownloadsTab && activeDownloads > 0) {
+                            Box(
+                                modifier = Modifier.size(14.dp).background(Amber, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = activeDownloads.toString(),
+                                    style = EditorialType.caption.copy(fontSize = 9.sp, lineHeight = 9.sp),
+                                    color = Ink,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
