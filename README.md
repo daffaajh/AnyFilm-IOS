@@ -11,7 +11,8 @@ only embeds the Compose view controller.
 ## Status
 
 Core streaming works end to end: browse, search, detail, playback with subtitles/dubbing,
-season & episode navigation, downloads with resume, watch history, AirPlay and notifications.
+season & episode navigation, downloads with resume and background transfer, watch history,
+AirPlay and notifications. The UI follows an editorial design system with semantic tokens.
 
 **Providers**
 
@@ -21,17 +22,21 @@ season & episode navigation, downloads with resume, watch history, AirPlay and n
 | AniFam | ✅ | ✅ | ✅ | ✅ (HLS) | ✅ (HLS) |
 | Internet Archive | ✅ | ✅ | ✅ | ✅ | ✅ |
 
-**Player**: AVPlayer, PiP, AirPlay route picker, landscape, double-tap seek, speed 0.5–2x,
-screen lock, quality Auto/manual (HLS variants), subtitle picker with style settings
-(size/bold/opacity/colour) and offset, audio/dub switching, next/prev episode + auto-next,
-resume from history, skip intro when the provider supplies it.
+**Player**: AVPlayer, PiP, AirPlay route picker, landscape, double-tap seek, swipe
+brightness/volume, long-press 2x, speed 0.5–2x, screen lock, quality Auto/manual (HLS
+variants), subtitle picker with style settings (size/bold/opacity/colour), subtitle offset,
+SRT/VTT/ASS parsing, audio/dub switching, episode playlist with next/prev + auto-next,
+resume from history, skip intro when the provider supplies it, background audio.
 
-**Downloads**: streaming transfer with HTTP Range resume, queue (2 parallel), pause/resume,
-persisted jobs, progress/speed/ETA, subtitle sidecar, HLS (segment concat), delete dialog.
+**Downloads**: streaming transfer with HTTP Range resume, queue, pause/resume, persisted
+jobs, progress/speed/ETA, subtitle sidecar, HLS (segment concat), background
+`NSURLSession` transfers for direct MP4, delete dialog.
 
-**Still missing vs Android**: Castle/MxPlayer/PikaShow providers, Live TV, music, OTT hub,
-Watch Together, watchlist/account/login, a full Settings screen, and true background
-`NSURLSession` transfers.
+**Privacy & memory**: visitor tokens in the iOS Keychain, file protection for downloads,
+image decoding bounded by bytes and display size.
+
+**Still missing vs Android**: Castle/MxPlayer/PikaShow providers, music, OTT hub,
+Watch Together, watchlist/account/login and full settings parity.
 
 ## Architecture
 
@@ -46,7 +51,9 @@ iosApp/         Swift host, Info.plist, assets (XcodeGen project.yml)
 
 - Networking: Ktor (`Darwin` on iOS through an in-app DoH CONNECT proxy, `CIO` on desktop).
 - Video: AVPlayer/AVPlayerViewController with native subtitle overlay and AirPlay.
-- Storage: JSON indexes in the app Documents folder + `NSUserDefaults` for tokens/settings.
+- Storage: JSON indexes in the app Documents folder, `NSUserDefaults` for settings and the
+  iOS Keychain for sensitive tokens.
+- Transfers: in-process streaming (Range resume) plus a background `NSURLSession` for MP4.
 - Design tokens: `theme/` (Al Jazeera editorial system, dark polarity).
 
 ## Build
@@ -71,14 +78,14 @@ runs `.github/workflows/ios-build.yml` on `macos-15`, producing an unsigned IPA
 
 ## Codebase (Dec 2026)
 
-**Total: 98 files · ~9,942 lines** (source, tests, docs and config).
+**Total: 100 files · ~14,386 lines** (source, tests, docs and config).
 
 | Language / scope | Files | Lines |
 |---|---|---|
-| Kotlin | 86 | 9,328 |
-| Swift | 1 | 36 |
-| App code (Kotlin + Swift, no tests) | 69 | 8,407 |
-| Everything tracked (source, tests, docs, config) | 98 | 9,942 |
+| Kotlin | 89 | 13,887 |
+| Swift | 1 | 49 |
+| App code (Kotlin + Swift, no tests) | 72 | 12,720 |
+| Everything tracked (source, tests, docs, config) | 100 | 14,386 |
 
 ## Repository
 
