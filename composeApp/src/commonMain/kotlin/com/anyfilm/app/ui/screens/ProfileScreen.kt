@@ -474,6 +474,7 @@ private fun SmallSectionLabel(title: String) {
 private data class AccountDevice(
     val id: String,
     val name: String,
+    val platform: String,
     val online: Boolean,
 )
 
@@ -517,10 +518,13 @@ private fun AccountSection() {
     var passwordError by remember { mutableStateOf<String?>(null) }
     var passwordNotice by remember { mutableStateOf<String?>(null) }
 
-    // RealtimeHub exposes no connection state, so the indicator follows the
-    // last backend call (and an existing realtime event, if any).
+    // The indicator follows the last backend call or realtime event; the hub's
+    // socket state is only the initial hint because HTTP can work without WS.
     var backendOnline by remember {
-        mutableStateOf(SharedBackendClient.isLoggedIn && RealtimeHub.lastEvent != null)
+        mutableStateOf(
+            SharedBackendClient.isLoggedIn &&
+                (RealtimeHub.isConnected || RealtimeHub.lastEvent != null),
+        )
     }
     // Reads the latest realtime event: a `session-revoked` means another device
     // logged this one out, so the account state is re-synced to the login form.
@@ -533,6 +537,10 @@ private fun AccountSection() {
             deviceName = SharedBackendClient.currentDevice?.name.orEmpty()
             devices = emptyList()
             devicesError = null
+            // The session is already gone; drop the socket and sync now instead
+            // of waiting for the shell's next login poll.
+            SyncService.stop()
+            RealtimeHub.stop()
             backendOnline = false
         } else if (SharedBackendClient.isLoggedIn) {
             backendOnline = true
@@ -690,8 +698,14 @@ private fun AccountSection() {
         devicesLoading = true
         devicesError = null
         try {
-            devices = SharedBackendClient.listDevices().map { device ->
-                AccountDevice(id = device.id, name = device.name, online = device.online)
+            devices = SharedBackendClient.listDevices().mapNotNull { device ->
+                val id = device.id.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                AccountDevice(
+                    id = id,
+                    name = device.name.ifBlank { "Perangkat" },
+                    platform = device.platform,
+                    online = device.online,
+                )
             }
             updateBackendStatus()
         } catch (cancelled: CancellationException) {
@@ -1056,7 +1070,7 @@ private fun AccountDeviceRow(device: AccountDevice, onLogout: () -> Unit) {
         )
         Spacer(Modifier.width(Spacing.sm))
         Text(
-            text = device.name,
+            text = device.name.ifBlank { "Perangkat" },
             style = EditorialType.bodySm,
             color = TextHeadline,
             maxLines = 1,
@@ -1065,7 +1079,13 @@ private fun AccountDeviceRow(device: AccountDevice, onLogout: () -> Unit) {
         )
         Spacer(Modifier.width(Spacing.sm))
         Text(
-            text = if (device.online) "Online" else "Offline",
+            text = buildString {
+                if (device.platform.isNotBlank()) {
+                    append(device.platform)
+                    append(" · ")
+                }
+                append(if (device.online) "Online" else "Offline")
+            },
             style = EditorialType.caption,
             color = if (device.online) Success else TextSecondary,
         )

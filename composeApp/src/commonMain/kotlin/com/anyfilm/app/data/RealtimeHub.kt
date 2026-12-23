@@ -185,6 +185,8 @@ object RealtimeHub {
         // The account logged this device out elsewhere: drop the local session
         // so the UI falls back to the login form instead of retrying forever.
         if (event.type == RealtimeEvent.Type.SessionRevoked) {
+            // No banner from the dead session may survive into the next login.
+            pendingEvents.clear()
             SharedBackendClient.logout()
             return
         }
