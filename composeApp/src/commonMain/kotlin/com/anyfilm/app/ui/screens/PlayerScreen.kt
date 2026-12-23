@@ -138,7 +138,6 @@ fun PlayerScreen(
     var subtitleStyle by remember { mutableStateOf(SubtitleStyleStore.load()) }
     var speed by remember { mutableStateOf(PlayerPrefs.loadSpeed()) }
     var locked by remember(request) { mutableStateOf(false) }
-    var backgroundAudio by remember(request) { mutableStateOf(false) }
     var subtitleOffsetMs by remember(request) { mutableStateOf(0L) }
     var showEpisodes by remember(request) { mutableStateOf(false) }
     val episodeListState = rememberLazyListState()
@@ -619,12 +618,6 @@ fun PlayerScreen(
                     DarkPill("Lock") {
                         locked = true
                         controller.state.gesturesEnabled = false
-                    }
-                }
-                item {
-                    ChoicePill("Background audio", selected = backgroundAudio) {
-                        backgroundAudio = !backgroundAudio
-                        controller.setBackgroundAudioEnabled(backgroundAudio)
                     }
                 }
                 if (prevEpisode != null) {

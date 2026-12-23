@@ -3,11 +3,11 @@
 package com.anyfilm.app.data
 
 import kotlinx.cinterop.BetaInteropApi
-import kotlinx.cinterop.COOpaquePointerVar
+import kotlinx.cinterop.COpaquePointerVar
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.UnsafeNumber
 import kotlinx.cinterop.alloc
-import kotlinx.cinterop.allocArrayOf
+import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.convert
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
@@ -170,10 +170,12 @@ actual object AppStorage {
         }
     }
 
-    private fun cfDictionaryOf(map: Map<CFStringRef?, CFTypeRef?>): CFDictionaryRef? {
-        val keys = allocArrayOf(*map.keys.toTypedArray())
-        val values = allocArrayOf(*map.values.toTypedArray())
-        return CFDictionaryCreate(
+    private fun cfDictionaryOf(map: Map<CFStringRef?, CFTypeRef?>): CFDictionaryRef? = memScoped {
+        val keys = allocArray<COpaquePointerVar>(map.size)
+        val values = allocArray<COpaquePointerVar>(map.size)
+        map.keys.forEachIndexed { index, key -> keys[index] = key }
+        map.values.forEachIndexed { index, value -> values[index] = value }
+        CFDictionaryCreate(
             kCFAllocatorDefault,
             keys.reinterpret(),
             values.reinterpret(),

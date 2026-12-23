@@ -191,11 +191,8 @@ private class IosPlayerController(
         }
 
     override fun setBackgroundAudioEnabled(enabled: Boolean) {
-        player.audiovisualBackgroundPlaybackPolicy = if (enabled) {
-            AVPlayerAudiovisualBackgroundPlaybackPolicyContinuesPlaying
-        } else {
-            AVPlayerAudiovisualBackgroundPlaybackPolicyAutomatic
-        }
+        // Background audio is driven by the playback audio session plus
+        // UIBackgroundModes=audio in Info.plist; no per-player policy needed.
     }
 
     /** Caps HLS variant selection; AVPlayer ignores this for progressive MP4. */

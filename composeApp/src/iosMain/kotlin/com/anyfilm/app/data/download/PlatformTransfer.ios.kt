@@ -73,8 +73,8 @@ actual object PlatformTransfer {
 
         val nsUrl = NSURL(string = url)
         val request = NSMutableURLRequest.requestWithURL(nsUrl)
-        request.setHTTPMethod("GET")
-        headers.forEach { (name, value) -> request.setValue(value, name) }
+        request.HTTPMethod = "GET"
+        headers.forEach { (name, value) -> request.addValue(value, forHTTPHeaderField = name) }
         val task = session.downloadTaskWithRequest(request)
         task.taskDescription = jobId
         lock.lock()
