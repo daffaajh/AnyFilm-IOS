@@ -7,13 +7,12 @@ import kotlinx.cinterop.COpaquePointerVar
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.UnsafeNumber
 import kotlinx.cinterop.alloc
-import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.convert
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
-import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.value
-import platform.CoreFoundation.CFDictionaryCreate
+import platform.CoreFoundation.CFDictionaryAddValue
+import platform.CoreFoundation.CFDictionaryCreateMutable
 import platform.CoreFoundation.CFDictionaryRef
 import platform.CoreFoundation.CFStringRef
 import platform.CoreFoundation.CFTypeRef
@@ -170,19 +169,11 @@ actual object AppStorage {
         }
     }
 
-    private fun cfDictionaryOf(map: Map<CFStringRef?, CFTypeRef?>): CFDictionaryRef? = memScoped {
-        val keys = allocArray<COpaquePointerVar>(map.size)
-        val values = allocArray<COpaquePointerVar>(map.size)
-        map.keys.forEachIndexed { index, key -> keys[index] = key }
-        map.values.forEachIndexed { index, value -> values[index] = value }
-        CFDictionaryCreate(
-            kCFAllocatorDefault,
-            keys.reinterpret(),
-            values.reinterpret(),
-            map.size.convert(),
-            null,
-            null,
-        )
+    private fun cfDictionaryOf(map: Map<CFStringRef?, CFTypeRef?>): CFDictionaryRef? {
+        val dictionary = CFDictionaryCreateMutable(kCFAllocatorDefault, map.size.convert(), null, null)
+            ?: return null
+        map.forEach { (key, value) -> CFDictionaryAddValue(dictionary, key, value) }
+        return dictionary
     }
 
     /** Bridges [values] to CFTypeRefs for the duration of [block], then releases them. */

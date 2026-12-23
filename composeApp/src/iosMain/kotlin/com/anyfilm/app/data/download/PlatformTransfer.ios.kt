@@ -72,9 +72,9 @@ actual object PlatformTransfer {
         if (existing != null) return true
 
         val nsUrl = NSURL(string = url)
-        val request = NSMutableURLRequest.requestWithURL(nsUrl)
-        request.HTTPMethod = "GET"
-        headers.forEach { (name, value) -> request.addValue(value, forHTTPHeaderField = name) }
+        // GET is the default method; only the media headers need to be added.
+        val request = NSMutableURLRequest(uRL = nsUrl)
+        headers.forEach { (name, value) -> request.setValue(value, forHTTPHeaderField = name) }
         val task = session.downloadTaskWithRequest(request)
         task.taskDescription = jobId
         lock.lock()
