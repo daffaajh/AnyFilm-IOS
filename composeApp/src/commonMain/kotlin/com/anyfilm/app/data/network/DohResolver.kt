@@ -16,18 +16,42 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /**
- * DNS-over-HTTPS resolver, ported from the Android client's AppDohDns.
+ * DNS-over-HTTPS providers in preference order; [Off] disables DoH.
  *
- * Note: Ktor's Darwin engine has no per-request DNS hook, so on iOS this
- * resolver is consumed by the local proxy milestone rather than by the
- * system resolver.
+ * The endpoints speak the JSON API (`Accept: application/dns-json`): Cloudflare
+ * and Google natively, Quad9 through its unfiltered JSON resolver and AdGuard
+ * through `/resolve`.
  */
 enum class DohProvider(val label: String, val endpoint: String?) {
     Cloudflare("Cloudflare", "https://cloudflare-dns.com/dns-query"),
     Google("Google", "https://dns.google/resolve"),
-    Quad9("Quad9", "https://dns.quad9.net/dns-query"),
-    AdGuard("AdGuard", "https://dns.adguard-dns.com/dns-query"),
-    Off("Off", null),
+    Quad9("Quad9", "https://dns11.quad9.net/dns-query"),
+    AdGuard("AdGuard", "https://dns.adguard-dns.com/resolve"),
+    Off("Off", null);
+
+    /** False only for [Off], which has no endpoint to query. */
+    val enabled: Boolean get() = endpoint != null
+
+    companion object {
+        /** Providers that can actually answer a query ([Off] excluded), in preference order. */
+        val selectable: List<DohProvider> get() = DohProvider.entries.filter { it.enabled }
+
+        /**
+         * Provider tried when [provider] fails: the next enabled provider in
+         * preference order, wrapping around. Null when there is no alternative.
+         */
+        fun fallbackFor(provider: DohProvider): DohProvider? {
+            val pool = selectable
+            if (pool.isEmpty()) return null
+            val index = pool.indexOf(provider)
+            if (index < 0) return pool.first()
+            return if (pool.size == 1) null else pool[(index + 1) % pool.size]
+        }
+
+        /** Parses a provider name as persisted in AppStorage; null when unknown. */
+        fun fromName(name: String?): DohProvider? =
+            DohProvider.entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
+    }
 }
 
 @Serializable
@@ -38,7 +62,18 @@ private data class DohAnswer(val data: String = "", val type: Int = 0)
 
 object DohResolver {
     private const val CACHE_MAX_ENTRIES = 256
+
+    /** One primary attempt plus one failover attempt. */
+    private const val MAX_PROVIDER_ATTEMPTS = 2
+
     private val CACHE_TTL = 5.minutes
+
+    /** Per-attempt budget: a DoH answer normally arrives in well under a second. */
+    private const val REQUEST_TIMEOUT_MS = 6_000L
+    private const val CONNECT_TIMEOUT_MS = 4_000L
+
+    private const val IPV4_TYPE = 1
+    private val IPV4 = Regex("""\d{1,3}(\.\d{1,3}){3}""")
 
     private data class CacheEntry(val ip: String, val storedAt: TimeMark)
 
@@ -46,24 +81,62 @@ object DohResolver {
 
     private val client = HttpClient {
         install(HttpTimeout) {
-            requestTimeoutMillis = 8_000
-            connectTimeoutMillis = 6_000
+            requestTimeoutMillis = REQUEST_TIMEOUT_MS
+            connectTimeoutMillis = CONNECT_TIMEOUT_MS
         }
     }
 
     /**
-     * Bounded, TTL'd answer cache. [Mutex] (not a plain map) because resolve()
-     * can be called from several proxy connections/dispatchers at once.
+     * Bounded, TTL'd answer cache. Every access goes through [cacheMutex]
+     * because resolve() runs concurrently from proxy connections and app code.
      */
     private val cacheMutex = Mutex()
     private val cache = mutableMapOf<String, CacheEntry>()
 
-    /** Resolves [host] to an IPv4 address using [provider], or null when unavailable. */
+    /** Per-key locks so concurrent lookups for the same host share one request. */
+    private val lookupLocks = mutableMapOf<String, Mutex>()
+
+    /**
+     * Resolves [host] to an IPv4 address using [provider], failing over once to
+     * the next enabled provider. Returns null when DoH is off or every attempt
+     * failed.
+     */
     suspend fun resolve(host: String, provider: DohProvider = DohProvider.Cloudflare): String? {
-        val endpoint = provider.endpoint ?: return null
+        if (!provider.enabled) return null
         val key = "${provider.name}:$host"
         cached(key)?.let { return it }
 
+        val lock = cacheMutex.withLock { lookupLocks.getOrPut(key) { Mutex() } }
+        try {
+            return lock.withLock {
+                // Re-check: another caller may have filled the cache while we waited.
+                cached(key) ?: query(host, provider)?.also { store(key, it) }
+            }
+        } finally {
+            cacheMutex.withLock {
+                // Drop the lock only when nobody else holds or awaits it.
+                if (!lock.isLocked) lookupLocks.remove(key)
+            }
+        }
+    }
+
+    suspend fun clearCache() {
+        cacheMutex.withLock { cache.clear() }
+    }
+
+    private suspend fun query(host: String, provider: DohProvider): String? {
+        var current: DohProvider? = provider
+        var attempts = 0
+        while (current != null && attempts < MAX_PROVIDER_ATTEMPTS) {
+            queryOnce(host, current)?.let { return it }
+            current = DohProvider.fallbackFor(current)
+            attempts++
+        }
+        return null
+    }
+
+    private suspend fun queryOnce(host: String, provider: DohProvider): String? {
+        val endpoint = provider.endpoint ?: return null
         val text = try {
             client.get(endpoint) {
                 parameter("name", host)
@@ -77,20 +150,13 @@ object DohResolver {
             return null
         }
 
-        val ip = runCatching {
+        return runCatching {
             json.decodeFromString<DohResponse>(text)
                 .Answer
-                .firstOrNull { it.type == 1 }
+                .firstOrNull { it.type == IPV4_TYPE }
                 ?.data
-                ?.takeIf { it.matches(Regex("\\d+\\.\\d+\\.\\d+\\.\\d+")) }
+                ?.takeIf { IPV4.matches(it) }
         }.getOrNull()
-
-        if (ip != null) store(key, ip)
-        return ip
-    }
-
-    suspend fun clearCache() {
-        cacheMutex.withLock { cache.clear() }
     }
 
     private suspend fun cached(key: String): String? = cacheMutex.withLock {

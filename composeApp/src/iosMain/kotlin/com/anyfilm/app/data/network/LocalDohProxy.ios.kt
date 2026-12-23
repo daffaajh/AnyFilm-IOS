@@ -65,6 +65,13 @@ private const val MAX_TUNNELS = 12
  */
 private const val SOCKET_TIMEOUT_SECONDS = 30
 
+/**
+ * Best-effort timeout for the upstream connect(). Darwin applies SO_SNDTIMEO to
+ * a blocking connect() in most cases; even when it does not, the timeout is
+ * harmless and the normal socket timeouts take over once connected.
+ */
+private const val CONNECT_TIMEOUT_SECONDS = 10
+
 /** Back-off after a transient accept() failure (EINTR, EMFILE, ...) to avoid a busy spin. */
 private const val ACCEPT_RETRY_DELAY_MS = 150L
 
@@ -102,6 +109,9 @@ private fun ipv4ToAddr(ip: String): UInt {
  * - every tunnel socket has read/write timeouts so a stalled peer cannot block
  *   an IO thread forever;
  * - a failing connection is caught per connection and never tears down the scope.
+ *
+ * The DoH provider comes from [activeProvider]: the choice saved by Profile
+ * wins, and [provider] is only the fallback when nothing was chosen yet.
  */
 @OptIn(ExperimentalForeignApi::class)
 class LocalDohProxy(private val provider: DohProvider = DohProvider.Cloudflare) {
@@ -119,9 +129,30 @@ class LocalDohProxy(private val provider: DohProvider = DohProvider.Cloudflare) 
 
     suspend fun log(): String = logMutex.withLock { logLines.joinToString("\n") }
 
+    /**
+     * Saved choice from Profile wins; [provider] is the fallback when nothing
+     * was chosen yet (or [DohProvider.Off] was chosen, which has no proxy
+     * behaviour: the proxy cannot fall back to system DNS).
+     */
+    private fun activeProvider(): DohProvider =
+        savedDohProviderOrNull()?.takeIf { it.enabled } ?: provider
+
     private suspend fun appendLog(line: String) = logMutex.withLock {
         if (logLines.size >= MAX_LOG_LINES) logLines.removeFirst()
         logLines.addLast(line)
+    }
+
+    /**
+     * Sets one SO_*TIMEO option on [fd]; [option] is SO_RCVTIMEO or SO_SNDTIMEO.
+     */
+    private fun applyTimeout(fd: Int, option: Int, seconds: Int) {
+        memScoped {
+            val tv = alloc<timeval>()
+            tv.tv_sec = seconds.convert()
+            tv.tv_usec = 0.convert()
+            val len: UInt = sizeOf<timeval>().convert()
+            setsockopt(fd, SOL_SOCKET, option, tv.ptr, len)
+        }
     }
 
     /**
@@ -130,14 +161,8 @@ class LocalDohProxy(private val provider: DohProvider = DohProvider.Cloudflare) 
      * [pipe] retries a bounded number of times before giving the tunnel up.
      */
     private fun applySocketTimeouts(fd: Int) {
-        memScoped {
-            val tv = alloc<timeval>()
-            tv.tv_sec = SOCKET_TIMEOUT_SECONDS.convert()
-            tv.tv_usec = 0.convert()
-            val len: UInt = sizeOf<timeval>().convert()
-            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, tv.ptr, len)
-            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, tv.ptr, len)
-        }
+        applyTimeout(fd, SO_RCVTIMEO, SOCKET_TIMEOUT_SECONDS)
+        applyTimeout(fd, SO_SNDTIMEO, SOCKET_TIMEOUT_SECONDS)
     }
 
     fun start() {
@@ -251,7 +276,8 @@ class LocalDohProxy(private val provider: DohProvider = DohProvider.Cloudflare) 
     private fun connectTo(ip: String, port: Int): Int = memScoped {
         val fd = socket(AF_INET, SOCK_STREAM, 0)
         if (fd < 0) return -1
-        applySocketTimeouts(fd)
+        // Bound the connect attempt itself, then restore the data timeouts.
+        applyTimeout(fd, SO_SNDTIMEO, CONNECT_TIMEOUT_SECONDS)
         val addr = alloc<sockaddr_in>()
         addr.sin_family = AF_INET.convert()
         addr.sin_port = swap16(port.toUShort())
@@ -267,6 +293,7 @@ class LocalDohProxy(private val provider: DohProvider = DohProvider.Cloudflare) 
             close(fd)
             return -1
         }
+        applySocketTimeouts(fd)
         fd
     }
 
@@ -317,15 +344,16 @@ class LocalDohProxy(private val provider: DohProvider = DohProvider.Cloudflare) 
             val host = authority.substringBefore(':')
             val port = authority.substringAfter(':', "443").toIntOrNull() ?: 443
 
-            val ip = DohResolver.resolve(host, provider)
+            val activeProvider = activeProvider()
+            val ip = DohResolver.resolve(host, activeProvider)
             if (ip == null) {
                 // Fail closed: never fall back to the raw hostname, which
                 // ipv4ToAddr() would turn into 0.0.0.0 / this host.
-                appendLog("CONNECT $host:$port -> DoH failed")
+                appendLog("CONNECT $host:$port -> DoH failed (${activeProvider.label})")
                 writeAll(clientFd, "HTTP/1.1 502 Bad Gateway\r\n\r\n".encodeToByteArray())
                 return
             }
-            appendLog("CONNECT $host:$port -> $ip")
+            appendLog("CONNECT $host:$port -> $ip (${activeProvider.label})")
 
             upstream = connectTo(ip, port)
             if (upstream < 0) {

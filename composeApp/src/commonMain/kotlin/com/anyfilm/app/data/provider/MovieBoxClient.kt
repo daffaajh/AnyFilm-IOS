@@ -6,7 +6,8 @@ import com.anyfilm.app.data.network.createHttpClient
 import com.anyfilm.app.util.hmacMd5
 import com.anyfilm.app.util.md5Hex
 import io.ktor.client.HttpClient
-import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.timeout
+import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -33,7 +34,7 @@ import kotlin.time.ExperimentalTime
  * Talks to the official BFF hosts directly with the same request signing.
  */
 @OptIn(ExperimentalEncodingApi::class, ExperimentalTime::class)
-class MovieBoxClient(private val region: String = "ID") {
+class MovieBoxClient(private val region: String = DEFAULT_REGION) {
 
     private companion object {
         const val VERSION_NAME = "4.0.03.0930.03"
@@ -48,6 +49,7 @@ class MovieBoxClient(private val region: String = "ID") {
         const val DETAIL_ENDPOINT = "/wefeed-mobile-bff/subject-api/get"
         const val PLAY_INFO_ENDPOINT = "/wefeed-mobile-bff/subject-api/play-info/v2"
         const val RESOURCE_ENDPOINT = "/wefeed-mobile-bff/subject-api/resource/v2"
+        const val RESOURCE_POSITION_ENDPOINT = "/wefeed-mobile-bff/subject-api/resource-position/v2"
         const val EXT_CAPTIONS_ENDPOINT = "/wefeed-mobile-bff/subject-api/get-ext-captions"
         const val STREAM_CAPTIONS_ENDPOINT = "/wefeed-mobile-bff/subject-api/get-stream-captions"
         const val TAB_OPERATING_ENDPOINT = "/wefeed-mobile-bff/tab-operating"
@@ -65,6 +67,19 @@ class MovieBoxClient(private val region: String = "ID") {
         )
         // 404 is not retried on the mobile BFF (the Android client only retries it for TV).
         val RETRY_CODES = setOf(403, 406, 407, 429, 500, 502, 503, 504)
+
+        // The BFF has many mirrors, but walking all of them waits minutes when
+        // they are down. A request tries at most this many hosts within the
+        // wall-clock budget below.
+        const val MAX_HOSTS_PER_REQUEST = 3
+        const val HOST_LOOP_DEADLINE_MS = 30_000L
+        const val API_REQUEST_TIMEOUT_MS = 12_000L
+        const val API_CONNECT_TIMEOUT_MS = 8_000L
+
+        // Subtitle scans are expensive (detail + play-info + captions per dub):
+        // cap the dubs and the cache so switching audio stays fast and bounded.
+        const val MAX_DUB_SUBTITLE_SCANS = 4
+        const val SUBTITLE_CACHE_ENTRIES = 24
     }
 
     private val http = createHttpClient()
@@ -74,6 +89,8 @@ class MovieBoxClient(private val region: String = "ID") {
     private var token: String? = AppStorage.getString(tokenKey)
     private var tokenExpiry: Long = jwtExpiry(token) ?: 0L
     private var hostIndex = 0
+    private val subtitleCache = MovieBoxBoundedCache<String, List<MovieBoxSubtitle>>(SUBTITLE_CACHE_ENTRIES)
+    private val subtitleCacheMutex = Mutex()
 
     /** Last request diagnostic (canonical string + what was actually sent). */
     var lastDebug: String = ""
@@ -157,6 +174,14 @@ class MovieBoxClient(private val region: String = "ID") {
         return "$stamp.$tagHash"
     }
 
+    /** Per-request budget: BFF calls are small JSON, so fail fast and rotate host. */
+    private fun HttpRequestBuilder.apiTimeouts() {
+        timeout {
+            requestTimeoutMillis = API_REQUEST_TIMEOUT_MS
+            connectTimeoutMillis = API_CONNECT_TIMEOUT_MS
+        }
+    }
+
     private suspend fun rawRequest(
         method: String,
         endpoint: String,
@@ -164,10 +189,10 @@ class MovieBoxClient(private val region: String = "ID") {
         body: String,
         withToken: Boolean,
     ): Pair<Int, String> {
-        val now = now()
-        val timestamp = now.toString()
+        val nowMs = now()
+        val timestamp = nowMs.toString()
         val clientToken = "$timestamp,${md5Hex(timestamp.reversed())}"
-        val clientBuild = generateXClientBuild(now)
+        val clientBuild = generateXClientBuild(nowMs)
         val bodyBytes = body.encodeToByteArray()
         val bodyLength = if (bodyBytes.isEmpty()) "" else bodyBytes.size.toString()
         val bodyHash = if (bodyBytes.isEmpty()) "" else md5Hex(bodyBytes.take(102400).toByteArray())
@@ -179,9 +204,12 @@ class MovieBoxClient(private val region: String = "ID") {
 
         var lastCode = 0
         var lastBody = ""
+        val deadline = now() + HOST_LOOP_DEADLINE_MS
 
-        for (offset in HOSTS.indices) {
-            val idx = (hostIndex + offset) % HOSTS.size
+        for ((attempt, idx) in hostOrder(hostIndex, HOSTS.size, MAX_HOSTS_PER_REQUEST).withIndex()) {
+            // Don't start another host once the budget is gone: the UI should get
+            // an answer (or an error) instead of waiting for minutes.
+            if (attempt > 0 && now() >= deadline) break
             val baseUrl = HOSTS[idx]
             val hostNetloc = baseUrl.removePrefix("https://")
 
@@ -243,11 +271,13 @@ class MovieBoxClient(private val region: String = "ID") {
             val response: HttpResponse = try {
                 if (method == "POST") {
                     http.post(url) {
+                        apiTimeouts()
                         headers.forEach { (k, v) -> if (k != "Content-Type") header(k, v) }
                         setBody(ByteArrayContent(body.encodeToByteArray(), contentTypeObj))
                     }
                 } else {
                     http.get(url) {
+                        apiTimeouts()
                         headers.forEach { (k, v) -> header(k, v) }
                     }
                 }
@@ -287,17 +317,27 @@ class MovieBoxClient(private val region: String = "ID") {
             (tokenExpiry == 0L || now() < tokenExpiry - 60_000L)
         if (!force && stillValid) return@withLock current
 
-        token = null
-        tokenExpiry = 0L
+        // Keep the previous token until a fresh one is actually obtained: a
+        // failed refresh must not throw away a still-valid token (or its cache).
+        val previous = current
+        val previousExpiry = tokenExpiry
         val payload = "{\"device_id\":\"$deviceId\",\"deviceId\":\"$deviceId\"}"
-        val (_, body) = rawRequest("POST", LOGIN_ENDPOINT, emptyMap(), payload, withToken = false)
-        val fresh = Regex("\"token\"\\s*:\\s*\"([^\"]+)\"").find(body)?.groupValues?.get(1)
+        val (code, body) = rawRequest("POST", LOGIN_ENDPOINT, emptyMap(), payload, withToken = false)
+        val fresh = if (code in 200..299) {
+            Regex("\"token\"\\s*:\\s*\"([^\"]+)\"").find(body)?.groupValues?.get(1)
+        } else {
+            null
+        }
         if (!fresh.isNullOrEmpty()) {
             token = fresh
             tokenExpiry = jwtExpiry(fresh) ?: 0L
             AppStorage.putString(tokenKey, fresh)
+            fresh
+        } else {
+            token = previous
+            tokenExpiry = previousExpiry
+            previous
         }
-        fresh
     }
 
     /** Runs a signed request and recovers once from an expired/invalid token. */
@@ -307,11 +347,15 @@ class MovieBoxClient(private val region: String = "ID") {
         query: Map<String, String> = emptyMap(),
         body: String = "",
     ): Pair<Int, String> {
-        ensureToken()
-        var result = rawRequest(method, endpoint, query, body, withToken = true)
+        val initialToken = ensureToken()
+        var result = rawRequest(method, endpoint, query, body, withToken = !initialToken.isNullOrEmpty())
         if (result.first == 401 || result.first == 441) {
-            ensureToken(force = true)
-            result = rawRequest(method, endpoint, query, body, withToken = true)
+            val refreshed = ensureToken(force = true)
+            // Retry only when the refresh produced a different token; otherwise
+            // the same token would just get the same 401.
+            if (!refreshed.isNullOrEmpty() && refreshed != initialToken) {
+                result = rawRequest(method, endpoint, query, body, withToken = true)
+            }
         }
         return result
     }
@@ -381,13 +425,37 @@ class MovieBoxClient(private val region: String = "ID") {
         },
     )
 
+    /**
+     * Streams for a play session with two recoveries: trap/expired URLs are
+     * rebuilt from `signCookie` (urlprefix / CloudFront), and when nothing
+     * playable is left, `/resource-position/v2` is asked for a fresh link
+     * (the same failover the Android client uses on 404/403).
+     */
     suspend fun playStreams(
         subjectId: String,
         resourceId: String,
         se: Int = 1,
         ep: Int = 1,
         quality: String = "1080p",
-    ): List<PlayStream> = parsePlayStreams(playInfo(subjectId, resourceId, se = se, ep = ep, quality = quality))
+    ): List<PlayStream> {
+        val raw = playInfo(subjectId, resourceId, se = se, ep = ep, quality = quality)
+        val recovered = parsePlayStreams(raw).map { it.recoveredMediaUrl() }
+        if (recovered.any { it.isPlayable() }) return recovered
+
+        val failCode = bffErrorCode(raw)?.takeIf { it == 403 || it == 404 } ?: 404
+        val failUrl = recovered.firstOrNull { it.url.isNotBlank() }?.url.orEmpty()
+        val fallback = runCatching {
+            resourcePositionStreams(
+                subjectId = subjectId,
+                resourceId = resourceId,
+                failUrl = failUrl,
+                failCode = failCode,
+                se = se,
+                ep = ep,
+            )
+        }.getOrDefault(emptyList())
+        return (recovered + fallback).distinctBy { it.url }
+    }
 
     suspend fun playBundle(
         subjectId: String,
@@ -459,6 +527,53 @@ class MovieBoxClient(private val region: String = "ID") {
         return dedupeSubtitles(all)
     }
 
+    /**
+     * Full subtitle set for a play session: the active subject plus at most
+     * [maxDubScans] dub subjects (captions often live on the dub's stream).
+     * Each dub scan is cached in a bounded LRU so switching audio is cheap.
+     */
+    suspend fun aggregateSubtitleTracks(
+        subjectId: String,
+        resourceId: String?,
+        streamId: String? = null,
+        playInfoRaw: String? = null,
+        se: Int = 0,
+        ep: Int = 0,
+        dubs: List<MovieBoxDub> = emptyList(),
+        extras: MovieBoxDetailExtras? = null,
+        maxDubScans: Int = MAX_DUB_SUBTITLE_SCANS,
+    ): List<MovieBoxSubtitle> {
+        val all = mutableListOf<MovieBoxSubtitle>()
+        all += subtitleTracks(subjectId, resourceId, streamId, playInfoRaw, se, ep)
+        all += extras?.subtitles.orEmpty()
+        for (dub in selectDubTargets(dubs, subjectId, maxDubScans)) {
+            all += cachedDubSubtitles(dub.subjectId, se, ep)
+        }
+        return dedupeSubtitles(all)
+    }
+
+    private suspend fun cachedDubSubtitles(subjectId: String, se: Int, ep: Int): List<MovieBoxSubtitle> {
+        val key = "$subjectId:$se:$ep"
+        val cached = subtitleCacheMutex.withLock { subtitleCache[key] }
+        if (cached != null) return cached
+        val found = runCatching { dubSubtitles(subjectId, se, ep) }.getOrDefault(emptyList())
+        subtitleCacheMutex.withLock { subtitleCache.put(key, found) }
+        return found
+    }
+
+    private suspend fun dubSubtitles(subjectId: String, se: Int, ep: Int): List<MovieBoxSubtitle> {
+        val extras = detailExtras(subjectId)
+        val resourceId = extras.resourceId ?: return extras.subtitles
+        val raw = playInfo(subjectId, resourceId, se = se, ep = ep)
+        val streamId = parsePlayInfo(raw)?.streams?.firstOrNull()?.streamKey
+        val captions = if (streamId != null) {
+            parseCaptions(streamCaptions(subjectId, streamId))
+        } else {
+            emptyList()
+        }
+        return extras.subtitles + parsePlaySubtitles(raw) + captions
+    }
+
     /** Mirror fallback when play-info has no stream (same flow as the Android client). */
     var lastResourceRaw: String = ""
         private set
@@ -481,12 +596,70 @@ class MovieBoxClient(private val region: String = "ID") {
             params["epTo"] = ep.toString()
         }
         lastResourceRaw = getJson(RESOURCE_ENDPOINT, params)
-        return parseResourceMirrors(lastResourceRaw)
+        return parseResourceMirrors(lastResourceRaw).map { item ->
+            if (isPlaceholderMediaUrl(item.playUrl)) {
+                recoverMediaUrlFromSignCookie(item.signCookie)?.let { item.copy(resourceLink = it) } ?: item
+            } else {
+                item
+            }
+        }
+    }
+
+    /** Fresh link from `/resource-position/v2` after a stream 404/403. */
+    var lastResourcePositionRaw: String = ""
+        private set
+
+    suspend fun resourcePositionStreams(
+        subjectId: String,
+        resourceId: String,
+        failUrl: String = "",
+        failCode: Int = 404,
+        se: Int = 0,
+        ep: Int = 0,
+    ): List<PlayStream> {
+        val params = mutableMapOf(
+            "subjectId" to subjectId,
+            "resourceId" to resourceId,
+            "failUrl" to failUrl,
+            "failCode" to failCode.toString(),
+            "resourceNum" to "0",
+            "isVip" to "true",
+        )
+        if (se > 0) params["se"] = se.toString()
+        if (ep > 0) params["ep"] = ep.toString()
+        lastResourcePositionRaw = getJson(RESOURCE_POSITION_ENDPOINT, params)
+        return parseResourcePosition(lastResourcePositionRaw, se = se, ep = ep)
     }
 }
 
+/** Host order for one request: rotate from [startIndex] and try at most [maxHosts]. */
+internal fun hostOrder(startIndex: Int, hostCount: Int, maxHosts: Int): List<Int> {
+    if (hostCount <= 0 || maxHosts <= 0) return emptyList()
+    val start = ((startIndex % hostCount) + hostCount) % hostCount
+    return (0 until minOf(hostCount, maxHosts)).map { (start + it) % hostCount }
+}
+
+/** AppStorage key shared with the region picker in Profile. */
+const val REGION_STORAGE_KEY = "pref_region"
+
+/** Region used when Profile has not saved a choice. */
+const val DEFAULT_REGION = "ID"
+
+/**
+ * Region the running app uses. Read once per process so a new choice in
+ * Profile is stored immediately but only takes effect after the app is
+ * reopened (the client captures its region at construction).
+ */
+val appliedMovieBoxRegion: String by lazy {
+    AppStorage.getString(REGION_STORAGE_KEY)
+        ?.trim()
+        ?.uppercase()
+        ?.takeIf { it.isNotEmpty() }
+        ?: DEFAULT_REGION
+}
+
 /** Shared instance so the visitor token is reused across screens. */
-val SharedMovieBoxClient: MovieBoxClient by lazy { MovieBoxClient(region = "ID") }
+val SharedMovieBoxClient: MovieBoxClient by lazy { MovieBoxClient(region = appliedMovieBoxRegion) }
 
 /** `exp` (ms) from a JWT payload, or null when the token is opaque/malformed. */
 @OptIn(ExperimentalEncodingApi::class)

@@ -2,6 +2,7 @@ package com.anyfilm.app.data.provider
 
 import com.anyfilm.app.data.network.createHttpClient
 import com.anyfilm.app.util.md5Hex
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -53,6 +54,9 @@ class MovieBoxWebClient {
 
         /** Media CDN requires these as request headers (parsed by mediaHeaders()). */
         const val WEB_MEDIA_COOKIE = "Referer=https://movieboxhd.net/;Origin=https://movieboxhd.net"
+
+        private const val WEB_REQUEST_TIMEOUT_MS = 12_000L
+        private const val WEB_CONNECT_TIMEOUT_MS = 8_000L
     }
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -85,18 +89,24 @@ class MovieBoxWebClient {
 
     /** Guest bearer token from the `x-user` response header (cached 30 min). */
     private suspend fun bearer(force: Boolean = false): String? = bearerMutex.withLock {
-        if (!force && !bearer.isNullOrEmpty() && now() < bearerExpiry) return@withLock bearer
+        val cached = bearer
+        if (!force && !cached.isNullOrEmpty() && now() < bearerExpiry) return@withLock cached
         val response = runCatching {
             http.get("$WEB_API/wefeed-h5api-bff/home") {
+                timeout {
+                    requestTimeoutMillis = WEB_REQUEST_TIMEOUT_MS
+                    connectTimeoutMillis = WEB_CONNECT_TIMEOUT_MS
+                }
                 baseHeaders(null).forEach { (key, value) -> header(key, value) }
                 header("X-Client-Token", clientToken())
             }
-        }.getOrNull() ?: return@withLock null
-        val xUser = response.headers["x-user"] ?: return@withLock null
+        }.getOrNull() ?: return@withLock cached?.takeIf { it.isNotEmpty() }
+        val xUser = response.headers["x-user"] ?: return@withLock cached?.takeIf { it.isNotEmpty() }
         val token = runCatching {
             ((json.parseToJsonElement(xUser) as? JsonObject)?.get("token") as? JsonPrimitive)?.content
         }.getOrNull()
-        if (token.isNullOrEmpty()) return@withLock null
+        // A failed refresh must not drop the still-usable cached token.
+        if (token.isNullOrEmpty()) return@withLock cached?.takeIf { it.isNotEmpty() }
         bearer = token
         bearerExpiry = now() + 30 * 60 * 1000L
         token
@@ -112,12 +122,20 @@ class MovieBoxWebClient {
             val response = runCatching {
                 if (postBody != null) {
                     http.post("$WEB_API$path") {
+                        timeout {
+                            requestTimeoutMillis = WEB_REQUEST_TIMEOUT_MS
+                            connectTimeoutMillis = WEB_CONNECT_TIMEOUT_MS
+                        }
                         baseHeaders(detailPath).forEach { (key, value) -> header(key, value) }
                         header("Authorization", "Bearer $token")
                         setBody(postBody)
                     }
                 } else {
                     http.get("$WEB_API$path") {
+                        timeout {
+                            requestTimeoutMillis = WEB_REQUEST_TIMEOUT_MS
+                            connectTimeoutMillis = WEB_CONNECT_TIMEOUT_MS
+                        }
                         baseHeaders(detailPath).forEach { (key, value) -> header(key, value) }
                         header("Authorization", "Bearer $token")
                     }

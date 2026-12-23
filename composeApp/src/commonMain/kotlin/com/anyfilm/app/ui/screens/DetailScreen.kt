@@ -53,6 +53,7 @@ import com.anyfilm.app.data.provider.MovieBoxWebClient
 import com.anyfilm.app.data.provider.ResourceItem
 import com.anyfilm.app.data.provider.SharedMovieBoxClient
 import com.anyfilm.app.data.provider.SharedMovieBoxWebClient
+import com.anyfilm.app.data.provider.parseDetailExtras
 import com.anyfilm.app.data.provider.parseSeasons
 import com.anyfilm.app.data.provider.playableStreams
 import com.anyfilm.app.theme.CanvasDark
@@ -66,12 +67,18 @@ import com.anyfilm.app.ui.components.ChoicePill
 import com.anyfilm.app.ui.components.DarkPill
 import com.anyfilm.app.ui.components.ErrorBlock
 import com.anyfilm.app.ui.components.LoadingBlock
+import com.anyfilm.app.ui.components.MiniPill
 import com.anyfilm.app.ui.components.NetworkImage
 import com.anyfilm.app.ui.components.PosterCard
 import com.anyfilm.app.ui.components.SectionEyebrow
 import com.anyfilm.app.ui.formatBytes
 import com.anyfilm.app.ui.formatEta
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 @Composable
 fun DetailScreen(
@@ -92,11 +99,13 @@ fun DetailScreen(
     var error by remember(movie.id) { mutableStateOf<String?>(null) }
     var reload by remember(movie.id) { mutableStateOf(0) }
     var extras by remember(movie.id) { mutableStateOf<MovieBoxDetailExtras?>(null) }
+    var editorial by remember(movie.id) { mutableStateOf(EditorialMeta()) }
     var activeSubjectId by remember(movie.id) { mutableStateOf(movie.id) }
     var activeResourceId by remember(movie.id) { mutableStateOf<String?>(null) }
     var seasons by remember(movie.id) { mutableStateOf<List<MovieBoxSeason>>(emptyList()) }
     var activeSeason by remember(movie.id) { mutableStateOf(1) }
     var selectedEpisode by remember(movie.id) { mutableStateOf(1) }
+    var episodePage by remember(movie.id) { mutableStateOf(0) }
     var playError by remember(movie.id) { mutableStateOf<String?>(null) }
     var downloadJob by remember(movie.id) { mutableStateOf<DownloadJob?>(null) }
     var downloadOptions by remember(movie.id) { mutableStateOf<ResolvedMedia?>(null) }
@@ -109,6 +118,7 @@ fun DetailScreen(
     var downloadResourceId by remember(movie.id) { mutableStateOf<String?>(null) }
     var downloadSubtitles by remember(movie.id) { mutableStateOf<List<MovieBoxSubtitle>>(emptyList()) }
     var downloadSubtitle by remember(movie.id) { mutableStateOf<MovieBoxSubtitle?>(null) }
+    var downloadError by remember(movie.id) { mutableStateOf<String?>(null) }
     var downloadSeasons by remember(movie.id) { mutableStateOf<List<MovieBoxSeason>>(emptyList()) }
     var freeSpaceBytes by remember(movie.id) { mutableStateOf(-1L) }
     val scope = rememberCoroutineScope()
@@ -119,11 +129,16 @@ fun DetailScreen(
         detail = null
         seasons = emptyList()
         playError = null
+        editorial = EditorialMeta()
         if (movie.provider == Provider.MovieBox) {
             runCatching {
                 val client = SharedMovieBoxClient
-                val ex = client.detailExtras(activeSubjectId)
+                // One request feeds both the existing extras parser and the editorial
+                // metadata (rating/genre/country/duration), which has no typed field yet.
+                val rawDetail = client.detail(activeSubjectId)
+                val ex = parseDetailExtras(rawDetail, fallbackSubjectId = activeSubjectId)
                 extras = ex
+                editorial = parseEditorialMeta(rawDetail)
                 if (activeResourceId == null) activeResourceId = ex.resourceId
                 val rid = activeResourceId ?: ex.resourceId
                 val tv = ex.isTvShow || ex.seNum > 0
@@ -196,7 +211,10 @@ fun DetailScreen(
 
     val isSeries = seasons.isNotEmpty() || extras?.isTvShow == true
     val episodeCount = seasons.firstOrNull { it.se == activeSeason }?.maxEp ?: 0
-    val downloaded = DownloadStore.entries.any { it.title == movie.title }
+    val savedEntries = DownloadStore.entries.filter {
+        it.title == movie.title || it.title.startsWith("${movie.title} S")
+    }
+    val downloaded = savedEntries.isNotEmpty()
     val currentJob = downloadJob ?: DownloadStore.active.firstOrNull { it.title == movie.title }
 
     fun request(se: Int, ep: Int, url: String, cookie: String) = PlaybackRequest(
@@ -300,6 +318,10 @@ fun DetailScreen(
                 rid = runCatching { SharedMovieBoxClient.detailExtras(subjectId).resourceId }.getOrNull()
             }
             downloadResourceId = rid
+            downloadOptions = null
+            downloadError = null
+            downloadSubtitles = emptyList()
+            downloadSubtitle = null
             val media = if (rid != null) resolve(se, ep, subjectId, rid) else null
             downloadOptions = media
             downloadIndex = 0
@@ -317,7 +339,7 @@ fun DetailScreen(
                 emptyList()
             }
             downloadSubtitle = null
-            if (media == null) playError = "Tidak ada stream untuk di-download."
+            if (media == null) downloadError = "Tidak ada stream untuk di-download."
             resolvingDownload = false
         }
     }
@@ -341,9 +363,9 @@ fun DetailScreen(
     Column(
         modifier
             .fillMaxSize()
-            .background(CanvasDark)
-            .verticalScroll(rememberScrollState()),
+            .background(CanvasDark),
     ) {
+        // Pinned top bar: back stays visible while the body below scrolls.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -365,7 +387,13 @@ fun DetailScreen(
             detail == null -> LoadingBlock(label = "No details")
             else -> {
                 val info = detail!!
-                Column(Modifier.padding(horizontal = Spacing.lg)) {
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = Spacing.lg),
+                ) {
                     Spacer(Modifier.height(Spacing.lg))
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         NetworkImage(
@@ -387,6 +415,18 @@ fun DetailScreen(
                         style = EditorialType.caption,
                         color = TextSecondary,
                     )
+                    if (!editorial.isEmpty) {
+                        Spacer(Modifier.height(Spacing.sm))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                            verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+                        ) {
+                            editorial.rating?.let { MiniPill("★ $it") }
+                            editorial.duration?.let { MiniPill(it) }
+                            editorial.country?.let { MiniPill(it) }
+                            editorial.genres.forEach { MiniPill(it) }
+                        }
+                    }
 
                     Spacer(Modifier.height(Spacing.lg))
                     Row(horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
@@ -412,14 +452,24 @@ fun DetailScreen(
                             }
                         }
                     }
-                    currentJob?.takeIf { it.status == DownloadStatus.Failed }?.error?.let { message ->
+                    currentJob?.let { job ->
                         Spacer(Modifier.height(Spacing.xs))
-                        Text(message, style = EditorialType.caption, color = TextSecondary)
+                        Text(
+                            text = when (job.status) {
+                                DownloadStatus.Running ->
+                                    "Mengunduh ${(job.progress * 100).toInt()}% · ${formatBytes(job.bytesReceived)}"
+                                DownloadStatus.Queued -> "Download dalam antrean…"
+                                DownloadStatus.Paused ->
+                                    "Download dijeda · ${(job.progress * 100).toInt()}%"
+                                DownloadStatus.Failed -> "Download gagal: ${job.error ?: "coba lagi"}"
+                                DownloadStatus.Completed -> "Download selesai ✓"
+                            },
+                            style = EditorialType.caption,
+                            color = if (job.status == DownloadStatus.Failed) LiveRed else TextSecondary,
+                        )
                     }
 
-                    if (showDownloadSheet && downloadOptions != null) {
-                        val choices = downloadChoices(downloadOptions!!)
-                        val selected = choices.getOrNull(downloadIndex)
+                    if (showDownloadSheet) {
                         Spacer(Modifier.height(Spacing.lg))
                         HorizontalDivider(color = HairlineDark)
                         Spacer(Modifier.height(Spacing.md))
@@ -443,10 +493,6 @@ fun DetailScreen(
                             style = EditorialType.headlineSm,
                             color = TextHeadline,
                         )
-                        if (resolvingDownload) {
-                            Spacer(Modifier.height(Spacing.sm))
-                            Text("Memuat pilihan…", style = EditorialType.caption, color = TextSecondary)
-                        }
 
                         if (downloadSeasons.size > 1) {
                             PickerLabel("Season")
@@ -462,7 +508,7 @@ fun DetailScreen(
                         }
                         val downloadEpisodeCount = episodeCountFor(downloadSeasons, downloadSeason)
                         if (downloadEpisodeCount > 0) {
-                            PickerLabel("Episode")
+                            PickerLabel("Episode · $downloadEpisodeCount")
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                                 items((1..downloadEpisodeCount.coerceAtMost(100)).toList()) { episode ->
                                     ChoicePill("E$episode", selected = episode == downloadEpisode) {
@@ -470,6 +516,13 @@ fun DetailScreen(
                                         loadDownloadOptions(downloadSeason, downloadEpisode, downloadSubjectId, downloadResourceId)
                                     }
                                 }
+                            }
+                            if (downloadEpisodeCount > 100) {
+                                Text(
+                                    text = "Menampilkan 100 dari $downloadEpisodeCount episode.",
+                                    style = EditorialType.caption,
+                                    color = TextSecondary,
+                                )
                             }
                         }
                         if (dubChoices.size > 1) {
@@ -485,82 +538,159 @@ fun DetailScreen(
                             }
                         }
 
-                        PickerLabel("Resolusi")
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                            itemsIndexed(choices) { index, option ->
-                                ChoicePill(
-                                    text = option.label + if (option.sizeBytes > 0) " · ${formatBytes(option.sizeBytes)}" else "",
-                                    selected = index == downloadIndex,
-                                ) { downloadIndex = index }
-                            }
-                        }
+                        val options = downloadOptions
+                        val choices = options?.let { downloadChoices(it) } ?: emptyList()
+                        val selected = choices.getOrNull(downloadIndex)
 
-                        if (downloadSubtitles.isNotEmpty()) {
-                            PickerLabel("Subtitle")
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                                item {
-                                    ChoicePill("None", selected = downloadSubtitle == null) {
-                                        downloadSubtitle = null
+                        when {
+                            resolvingDownload -> {
+                                Spacer(Modifier.height(Spacing.md))
+                                Text("Memuat pilihan…", style = EditorialType.caption, color = TextSecondary)
+                            }
+                            options == null -> {
+                                Spacer(Modifier.height(Spacing.md))
+                                Text(
+                                    text = "Tidak ada sumber download untuk pilihan ini.",
+                                    style = EditorialType.caption,
+                                    color = TextSecondary,
+                                )
+                                Spacer(Modifier.height(Spacing.sm))
+                                DarkPill("Coba lagi") {
+                                    loadDownloadOptions(downloadSeason, downloadEpisode, downloadSubjectId, downloadResourceId)
+                                }
+                            }
+                            else -> {
+                                if (choices.isNotEmpty()) {
+                                    PickerLabel("Resolusi · ${choices.size} opsi")
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                                        itemsIndexed(choices) { index, option ->
+                                            ChoicePill(
+                                                text = option.label + if (option.sizeBytes > 0) " · ${formatBytes(option.sizeBytes)}" else "",
+                                                selected = index == downloadIndex,
+                                            ) { downloadIndex = index }
+                                        }
                                     }
                                 }
-                                items(downloadSubtitles, key = { it.url }) { subtitle ->
-                                    ChoicePill(subtitle.label, selected = downloadSubtitle?.url == subtitle.url) {
-                                        downloadSubtitle = subtitle
+
+                                if (downloadSubtitles.isNotEmpty()) {
+                                    PickerLabel("Subtitle")
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                                        item {
+                                            ChoicePill("None", selected = downloadSubtitle == null) {
+                                                downloadSubtitle = null
+                                            }
+                                        }
+                                        items(downloadSubtitles, key = { it.url }) { subtitle ->
+                                            ChoicePill(subtitle.label, selected = downloadSubtitle?.url == subtitle.url) {
+                                                downloadSubtitle = subtitle
+                                            }
+                                        }
                                     }
                                 }
+
+                                Spacer(Modifier.height(Spacing.md))
+                                val speed = currentJob?.speedBytesPerSec?.takeIf { it > 0 } ?: DEFAULT_DOWNLOAD_SPEED
+                                Text(
+                                    text = when {
+                                        selected == null && options.streams.any { it.isAdaptive } ->
+                                            "HLS belum bisa di-download. Pilih server atau audio lain yang menyediakan MP4."
+                                        selected == null -> "Tidak ada sumber download."
+                                        selected.sizeBytes > 0 ->
+                                            "Ukuran ${formatBytes(selected.sizeBytes)} · estimasi ± ${formatEta(selected.sizeBytes / speed)} " +
+                                                "(@ ${formatBytes(speed)}/s)"
+                                        else -> "Ukuran tidak diketahui · estimasi mengikuti kecepatan jaringan"
+                                    },
+                                    style = EditorialType.caption,
+                                    color = TextSecondary,
+                                )
+                                if (freeSpaceBytes > 0) {
+                                    Spacer(Modifier.height(Spacing.xs))
+                                    val needed = selected?.sizeBytes ?: 0L
+                                    val insufficient = needed > 0 && needed > freeSpaceBytes
+                                    Text(
+                                        text = buildString {
+                                            append("Sisa storage: ${formatBytes(freeSpaceBytes)}")
+                                            if (needed > 0) append(" · butuh ${formatBytes(needed)}")
+                                        },
+                                        style = EditorialType.caption,
+                                        color = if (insufficient) LiveRed else TextSecondary,
+                                    )
+                                }
+
+                                downloadError?.let { message ->
+                                    Spacer(Modifier.height(Spacing.xs))
+                                    Text(message, style = EditorialType.caption, color = LiveRed)
+                                }
+
+                                val job = currentJob
+                                if (job != null) {
+                                    Spacer(Modifier.height(Spacing.md))
+                                    Text(
+                                        text = downloadJobLine(job),
+                                        style = EditorialType.caption,
+                                        color = when (job.status) {
+                                            DownloadStatus.Failed -> LiveRed
+                                            DownloadStatus.Completed -> TextHeadline
+                                            else -> TextSecondary
+                                        },
+                                    )
+                                    if (job.status == DownloadStatus.Running || job.status == DownloadStatus.Paused) {
+                                        Spacer(Modifier.height(Spacing.xs))
+                                        Box(Modifier.fillMaxWidth().height(3.dp).background(HairlineDark)) {
+                                            Box(
+                                                Modifier
+                                                    .fillMaxWidth(job.progress.coerceIn(0f, 1f))
+                                                    .height(3.dp)
+                                                    .background(TextHeadline),
+                                            )
+                                        }
+                                    }
+                                } else if (downloaded) {
+                                    Spacer(Modifier.height(Spacing.md))
+                                    Text(
+                                        text = "Tersimpan offline ✓" +
+                                            if (savedEntries.size > 1) " · ${savedEntries.size} file" else "",
+                                        style = EditorialType.caption,
+                                        color = TextHeadline,
+                                    )
+                                }
+
+                                Spacer(Modifier.height(Spacing.md))
+                                Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                                    if (job != null && job.status == DownloadStatus.Running) {
+                                        DarkPill("Jeda") { DownloadStore.pause(job) }
+                                    } else if (job != null && (job.status == DownloadStatus.Paused || job.status == DownloadStatus.Failed)) {
+                                        DarkPill("Lanjutkan") { DownloadStore.resume(job) }
+                                    } else {
+                                        DarkPill("Download") {
+                                            val target = choices.getOrNull(downloadIndex) ?: return@DarkPill
+                                            if (freeSpaceBytes > 0 && target.sizeBytes > freeSpaceBytes) {
+                                                downloadError = "Storage tidak cukup untuk ukuran ini."
+                                                return@DarkPill
+                                            }
+                                            downloadError = null
+                                            val title = if (isSeries) {
+                                                "${movie.title} S${downloadSeason}E$downloadEpisode"
+                                            } else {
+                                                movie.title
+                                            }
+                                            downloadJob = DownloadStore.start(
+                                                title = title,
+                                                url = target.url,
+                                                headers = mediaHeaders(target.cookie),
+                                                key = "$downloadSubjectId-S${downloadSeason}E$downloadEpisode",
+                                                subtitleUrl = downloadSubtitle?.url,
+                                                preferredHeight = target.preferredHeight,
+                                            )
+                                        }
+                                    }
+                                    if (job != null) {
+                                        DarkPill("Lihat Downloads") { onGoDownloads() }
+                                    }
+                                }
+                                Spacer(Modifier.height(Spacing.md))
                             }
                         }
-                        Spacer(Modifier.height(Spacing.md))
-                        val speed = currentJob?.speedBytesPerSec?.takeIf { it > 0 } ?: 2_500_000L
-                        Text(
-                            text = when {
-                                selected == null && downloadOptions!!.streams.any { it.isAdaptive } ->
-                                    "HLS belum bisa di-download. Pilih server atau audio lain yang menyediakan MP4."
-                                selected == null -> "Tidak ada sumber download."
-                                selected.sizeBytes > 0 ->
-                                    "Estimasi ${formatBytes(selected.sizeBytes)} · ± ${formatEta(selected.sizeBytes / speed)} " +
-                                        "(@ ${formatBytes(speed)}/s)"
-                                else -> "Ukuran tidak diketahui · estimasi mengikuti kecepatan jaringan"
-                            },
-                            style = EditorialType.caption,
-                            color = TextSecondary,
-                        )
-                        if (freeSpaceBytes > 0) {
-                            Spacer(Modifier.height(Spacing.xs))
-                            Text(
-                                text = "Sisa storage: ${formatBytes(freeSpaceBytes)}",
-                                style = EditorialType.caption,
-                                color = if (selected != null && selected.sizeBytes > freeSpaceBytes) {
-                                    LiveRed
-                                } else {
-                                    TextSecondary
-                                },
-                            )
-                        }
-                        Spacer(Modifier.height(Spacing.md))
-                        DarkPill("Download") {
-                            val target = choices.getOrNull(downloadIndex) ?: return@DarkPill
-                            if (freeSpaceBytes > 0 && target.sizeBytes > freeSpaceBytes) {
-                                playError = "Storage tidak cukup untuk ukuran ini."
-                                return@DarkPill
-                            }
-                            val title = if (isSeries) {
-                                "${movie.title} S${downloadSeason}E$downloadEpisode"
-                            } else {
-                                movie.title
-                            }
-                            downloadJob = DownloadStore.start(
-                                title = title,
-                                url = target.url,
-                                headers = mediaHeaders(target.cookie),
-                                key = "$downloadSubjectId-S${downloadSeason}E$downloadEpisode",
-                                subtitleUrl = downloadSubtitle?.url,
-                                preferredHeight = target.preferredHeight,
-                            )
-                            showDownloadSheet = false
-                            onGoDownloads()
-                        }
-                        Spacer(Modifier.height(Spacing.md))
                     }
 
                     if (dubChoices.size > 1) {
@@ -609,23 +739,53 @@ fun DetailScreen(
                                         if (season.se != activeSeason) {
                                             activeSeason = season.se
                                             selectedEpisode = 1
+                                            episodePage = 0
                                         }
                                     }
                                 }
                             }
                         }
                         if (episodeCount > 0) {
+                            val pageSize = 50
+                            val pageCount = ((episodeCount + pageSize - 1) / pageSize).coerceAtLeast(1)
+                            val page = episodePage.coerceIn(0, pageCount - 1)
+                            val firstEp = page * pageSize + 1
+                            val lastEp = (firstEp + pageSize - 1).coerceAtMost(episodeCount)
                             Spacer(Modifier.height(Spacing.lg))
                             SectionEyebrow("Episode · S$activeSeason")
+                            Spacer(Modifier.height(Spacing.xs))
+                            Text(
+                                text = "$episodeCount episode · dipilih E$selectedEpisode",
+                                style = EditorialType.caption,
+                                color = TextSecondary,
+                            )
                             Spacer(Modifier.height(Spacing.md))
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
                                 verticalArrangement = Arrangement.spacedBy(Spacing.sm),
                             ) {
-                                (1..episodeCount.coerceAtMost(100)).forEach { ep ->
+                                (firstEp..lastEp).forEach { ep ->
                                     ChoicePill("E$ep", selected = ep == selectedEpisode) {
                                         selectedEpisode = ep
                                         play(activeSeason, ep)
+                                    }
+                                }
+                            }
+                            if (pageCount > 1) {
+                                Spacer(Modifier.height(Spacing.md))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    ChoicePill("‹", selected = false) {
+                                        episodePage = (page - 1).coerceAtLeast(0)
+                                    }
+                                    Spacer(Modifier.width(Spacing.sm))
+                                    Text(
+                                        text = "E$firstEp–E$lastEp dari $episodeCount",
+                                        style = EditorialType.caption,
+                                        color = TextSecondary,
+                                    )
+                                    Spacer(Modifier.weight(1f))
+                                    ChoicePill("›", selected = false) {
+                                        episodePage = (page + 1).coerceAtMost(pageCount - 1)
                                     }
                                 }
                             }
@@ -727,4 +887,97 @@ private fun downloadChoices(media: ResolvedMedia): List<DownloadOption> {
     if (progressive.isNotEmpty() || adaptive.isNotEmpty()) return progressive + adaptive
     val mirror = media.mirror ?: return emptyList()
     return listOf(DownloadOption("Mirror", mirror.playUrl, mirror.signCookie, 0L))
+}
+
+/** Assumed throughput for the size estimate when no download is running yet. */
+private const val DEFAULT_DOWNLOAD_SPEED = 2_500_000L
+
+/** One-line progress/result summary for the download panel. */
+private fun downloadJobLine(job: DownloadJob): String {
+    val percent = (job.progress * 100).toInt().coerceIn(0, 100)
+    return when (job.status) {
+        DownloadStatus.Running -> buildString {
+            append("Mengunduh $percent%")
+            if (job.totalBytes > 0) {
+                append(" · ${formatBytes(job.bytesReceived)} / ${formatBytes(job.totalBytes)}")
+            } else if (job.bytesReceived > 0) {
+                append(" · ${formatBytes(job.bytesReceived)}")
+            }
+            if (job.speedBytesPerSec > 0) append(" · ${formatBytes(job.speedBytesPerSec)}/s")
+            if (job.etaSeconds >= 0) append(" · ± ${formatEta(job.etaSeconds)}")
+        }
+        DownloadStatus.Queued -> "Dalam antrean…"
+        DownloadStatus.Paused -> "Dijeda · $percent% · ${formatBytes(job.bytesReceived)}"
+        DownloadStatus.Failed -> "Gagal: ${job.error ?: "Download gagal"}"
+        DownloadStatus.Completed -> "Selesai ✓ · ${formatBytes(job.bytesReceived)}"
+    }
+}
+
+/**
+ * Editorial metadata from the detail payload. The typed extras model does not
+ * expose these fields, so they are read from the same raw JSON with the key
+ * aliases the BFF has used across versions.
+ */
+private data class EditorialMeta(
+    val rating: String? = null,
+    val duration: String? = null,
+    val country: String? = null,
+    val genres: List<String> = emptyList(),
+) {
+    val isEmpty: Boolean
+        get() = rating == null && duration == null && country == null && genres.isEmpty()
+}
+
+private fun parseEditorialMeta(raw: String): EditorialMeta {
+    val root = runCatching { Json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+        ?: return EditorialMeta()
+    val data = root["data"] as? JsonObject ?: root
+
+    fun scalar(element: JsonElement?): String? = when (element) {
+        is JsonPrimitive -> element.content.trim().takeIf { it.isNotEmpty() && !it.equals("null", true) }
+        is JsonObject -> sequenceOf("value", "text", "name", "title")
+            .mapNotNull { key -> scalar(element[key]) }
+            .firstOrNull()
+        is JsonArray -> element.firstNotNullOfOrNull { scalar(it) }
+        else -> null
+    }
+
+    fun first(vararg keys: String): String? =
+        keys.firstNotNullOfOrNull { key -> scalar(data[key]) }
+
+    fun strings(element: JsonElement?): List<String> = when (element) {
+        is JsonArray -> element.flatMap { strings(it) }
+        is JsonPrimitive -> element.content
+            .split(',', '/', '|')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.equals("null", true) }
+        is JsonObject -> strings(element["name"] ?: element["title"] ?: element["text"])
+        else -> emptyList()
+    }
+
+    val rating = first("imdbRatingValue", "imdbRate", "starRating", "score", "rating")
+        ?.takeUnless { it == "0" || it == "0.0" }
+    val duration = first("duration", "runtime", "minute", "durationMinutes")?.let(::normalizeDuration)
+    val country = first("countryName", "country", "area", "region", "productionCountry")
+    val genres = (
+        strings(data["genres"]) + strings(data["genre"]) + strings(data["cats"]) + strings(data["category"])
+        ).distinctBy { it.lowercase() }.take(6)
+    return EditorialMeta(rating = rating, duration = duration, country = country, genres = genres)
+}
+
+/** "5400" seconds or "120" minutes both become a readable runtime. */
+private fun normalizeDuration(value: String): String {
+    val number = value.toDoubleOrNull() ?: return value
+    if (number <= 0) return value
+    // Values above ten hours can only be seconds; below that they are minutes.
+    val minutes = if (number > 600) (number / 60.0).toInt() else number.toInt()
+    return when {
+        minutes <= 0 -> value
+        minutes >= 60 -> {
+            val hours = minutes / 60
+            val rest = minutes % 60
+            if (rest > 0) "${hours}j ${rest}m" else "${hours}j"
+        }
+        else -> "${minutes}m"
+    }
 }

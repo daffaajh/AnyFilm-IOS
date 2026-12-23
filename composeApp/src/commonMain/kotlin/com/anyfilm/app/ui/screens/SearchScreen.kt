@@ -2,6 +2,7 @@ package com.anyfilm.app.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +29,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,12 +40,14 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.anyfilm.app.data.AppStorage
 import com.anyfilm.app.data.ArchiveApi
 import com.anyfilm.app.data.Movie
 import com.anyfilm.app.data.Provider
 import com.anyfilm.app.data.TrendingTopics
 import com.anyfilm.app.data.provider.SharedAniFamClient
 import com.anyfilm.app.data.provider.SharedMovieBoxClient
+import com.anyfilm.app.data.provider.parseMovieBoxPage
 import com.anyfilm.app.theme.CanvasDark
 import com.anyfilm.app.theme.EditorialType
 import com.anyfilm.app.theme.Graphite
@@ -59,10 +63,61 @@ import com.anyfilm.app.ui.components.LoadingBlock
 import com.anyfilm.app.ui.components.MiniPill
 import com.anyfilm.app.ui.components.NetworkImage
 import com.anyfilm.app.ui.components.SectionEyebrow
+import com.anyfilm.app.ui.components.friendlyErrorMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private const val MAX_SEARCH_SUGGESTIONS = 8
+private const val MAX_SEARCH_HISTORY = 5
+private const val SEARCH_HISTORY_KEY = "search_history"
+
+/** Last few searched terms, newest first, persisted through [AppStorage]. */
+private object SearchHistoryStore {
+    fun load(): List<String> =
+        AppStorage.getString(SEARCH_HISTORY_KEY)
+            ?.split('\n')
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.distinct()
+            ?.take(MAX_SEARCH_HISTORY)
+            .orEmpty()
+
+    fun save(entries: List<String>) {
+        val trimmed = entries
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(MAX_SEARCH_HISTORY)
+        if (trimmed.isEmpty()) {
+            AppStorage.remove(SEARCH_HISTORY_KEY)
+        } else {
+            AppStorage.putString(SEARCH_HISTORY_KEY, trimmed.joinToString("\n"))
+        }
+    }
+
+    /**
+     * Pushes [query] to the front. An entry that is just a prefix typed on the
+     * way to this query (e.g. "bat" before "batman") is replaced, not kept.
+     */
+    fun record(query: String, current: List<String>): List<String> {
+        val q = query.trim()
+        if (q.length < 2) return current
+        var rest = current.filterNot { it.equals(q, ignoreCase = true) }
+        if (rest.firstOrNull()?.let { q.startsWith(it, ignoreCase = true) } == true) {
+            rest = rest.drop(1)
+        }
+        val updated = (listOf(q) + rest).take(MAX_SEARCH_HISTORY)
+        save(updated)
+        return updated
+    }
+
+    fun remove(query: String, current: List<String>): List<String> {
+        val updated = current.filterNot { it.equals(query, ignoreCase = true) }
+        save(updated)
+        return updated
+    }
+}
 
 /**
  * Trending MovieBox titles, fetched once per app session and reused for the
@@ -103,6 +158,24 @@ internal fun rankSearchResults(query: String, items: List<Movie>): List<Movie> {
     )
 }
 
+/** Result ordering offered above the list. */
+private enum class SearchSort(val label: String) {
+    Relevance("Relevansi"),
+    Newest("Terbaru"),
+}
+
+/**
+ * Relevance keeps the order from [rankSearchResults]. Newest orders by year
+ * because [Movie] carries no release date; undated titles go last.
+ */
+private fun applySearchSort(items: List<Movie>, sort: SearchSort): List<Movie> = when (sort) {
+    SearchSort.Relevance -> items
+    SearchSort.Newest -> items.sortedWith(
+        compareByDescending<Movie> { it.year?.toIntOrNull() ?: Int.MIN_VALUE }
+            .thenBy { it.title.lowercase() },
+    )
+}
+
 @Composable
 fun SearchScreen(
     onBack: () -> Unit,
@@ -116,8 +189,17 @@ fun SearchScreen(
     var noResults by remember { mutableStateOf(false) }
     var reload by remember { mutableStateOf(0) }
     var suggestions by remember { mutableStateOf<List<Movie>>(emptyList()) }
+    var history by remember { mutableStateOf(SearchHistoryStore.load()) }
+    var providerFilter by remember { mutableStateOf<Provider?>(null) }
+    var sort by remember { mutableStateOf(SearchSort.Relevance) }
+    // MovieBox paging for the current query: the page already shown and whether more may exist.
+    var movieBoxPage by remember { mutableStateOf(0) }
+    var hasMoreMovieBox by remember { mutableStateOf(false) }
+    var loadingMore by remember { mutableStateOf(false) }
+    var loadMoreError by remember { mutableStateOf<String?>(null) }
     val focusManager = LocalFocusManager.current
     val focusRequester = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
@@ -152,12 +234,18 @@ fun SearchScreen(
             error = null
             noResults = false
             loading = false
+            providerFilter = null
+            movieBoxPage = 0
+            hasMoreMovieBox = false
+            loadMoreError = null
             return@LaunchedEffect
         }
         delay(450)
         loading = true
         error = null
         noResults = false
+        loadMoreError = null
+        history = SearchHistoryStore.record(query, history)
         // Old keystrokes must not overwrite newer ones: let cancellation propagate.
         var archiveFailure: Throwable? = null
         var movieBoxFailure: Throwable? = null
@@ -185,14 +273,50 @@ fun SearchScreen(
             emptyList()
         }
         results = rankSearchResults(query, archive + movieBox + aniFam)
+        movieBoxPage = if (movieBoxFailure == null) 1 else 0
+        hasMoreMovieBox = movieBoxFailure == null && movieBox.isNotEmpty()
         if (results.isEmpty()) {
-            if (archiveFailure != null && movieBoxFailure != null) {
-                error = movieBoxFailure?.message ?: archiveFailure?.message ?: "Network error"
+            // A failure with nothing to show is an error; a clean empty answer is "no results".
+            val failure = movieBoxFailure ?: archiveFailure
+            if (failure != null) {
+                error = failure.message ?: "Network error"
             } else {
                 noResults = true
             }
         }
         loading = false
+    }
+
+    // Appends the next MovieBox page without touching the results already on screen.
+    val loadMoreMovieBox: () -> Unit = {
+        val keyword = query.trim()
+        val basePage = movieBoxPage
+        if (!loadingMore && hasMoreMovieBox && keyword.length >= 2) {
+            loadingMore = true
+            loadMoreError = null
+            scope.launch {
+                try {
+                    val next = parseMovieBoxPage(SharedMovieBoxClient.search(keyword, basePage + 1))
+                    // A newer search may have landed while this page was in flight.
+                    if (query.trim() == keyword && movieBoxPage == basePage) {
+                        movieBoxPage = basePage + 1
+                        if (next.isEmpty()) {
+                            hasMoreMovieBox = false
+                        } else {
+                            results = rankSearchResults(keyword, results + next)
+                        }
+                    }
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (e: Exception) {
+                    if (query.trim() == keyword && movieBoxPage == basePage) {
+                        loadMoreError = e.message ?: "Gagal memuat halaman berikutnya."
+                    }
+                } finally {
+                    loadingMore = false
+                }
+            }
+        }
     }
 
     Column(
@@ -279,6 +403,14 @@ fun SearchScreen(
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = Spacing.lg, vertical = Spacing.lg),
                 ) {
+                    if (history.isNotEmpty() && suggestions.isEmpty()) {
+                        SearchHistorySection(
+                            history = history,
+                            onPick = { query = it },
+                            onRemove = { history = SearchHistoryStore.remove(it, history) },
+                        )
+                        Spacer(Modifier.height(Spacing.md))
+                    }
                     SectionEyebrow("Trending")
                     Spacer(Modifier.height(Spacing.md))
                     TrendingTopics.chunked(3).forEach { row ->
@@ -298,7 +430,7 @@ fun SearchScreen(
                     }
                     Spacer(Modifier.height(Spacing.md))
                     Text(
-                        text = "Ketik minimal 2 huruf untuk mencari di MovieBox & Internet Archive.",
+                        text = "Ketik minimal 2 huruf untuk mencari di MovieBox, AniFam & Internet Archive.",
                         style = EditorialType.caption,
                         color = TextSecondary,
                     )
@@ -309,28 +441,83 @@ fun SearchScreen(
 
             noResults -> NoResults(query) { query = it }
 
-            loading && results.isEmpty() -> LoadingBlock(label = "Mencari di MovieBox & Archive…")
+            loading && results.isEmpty() -> LoadingBlock(label = "Mencari di MovieBox, AniFam & Archive…")
 
             else -> {
                 val movieBoxCount = results.count { it.provider == Provider.MovieBox }
                 val aniFamCount = results.count { it.provider == Provider.AniFam }
                 val archiveCount = results.count { it.provider == Provider.Archive }
+                val filteredResults = if (providerFilter == null) {
+                    results
+                } else {
+                    results.filter { it.provider == providerFilter }
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = Spacing.lg, vertical = Spacing.sm),
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = Spacing.lg, vertical = Spacing.xs),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ChoicePill("Semua", selected = providerFilter == null) { providerFilter = null }
+                    listOf(Provider.MovieBox, Provider.AniFam, Provider.Archive).forEach { provider ->
+                        ChoicePill(provider.name, selected = providerFilter == provider) {
+                            providerFilter = provider
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = Spacing.lg, vertical = Spacing.xs),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Urutkan", style = EditorialType.caption, color = TextSecondary)
+                    SearchSort.entries.forEach { option ->
+                        ChoicePill(option.label, selected = sort == option) { sort = option }
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Spacing.lg, vertical = Spacing.xs),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "${results.size} results · MovieBox $movieBoxCount · AniFam $aniFamCount · Archive $archiveCount",
+                        text = "${filteredResults.size} hasil · MovieBox $movieBoxCount · AniFam $aniFamCount · Archive $archiveCount",
                         style = EditorialType.caption,
                         color = TextSecondary,
                     )
                 }
-                LazyColumn(Modifier.weight(1f)) {
-                    items(results, key = { "${it.provider}:${it.id}" }) { item ->
-                        SearchResultRow(item) { onOpen(item) }
-                        HorizontalDivider(color = HairlineDark)
+                val visibleResults = applySearchSort(filteredResults, sort)
+                if (visibleResults.isEmpty()) {
+                    Column(Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.lg)) {
+                        Text(
+                            text = "Tidak ada hasil${providerFilter?.let { " dari ${it.name}" } ?: ""}.",
+                            style = EditorialType.bodySm,
+                            color = TextSecondary,
+                        )
+                    }
+                } else {
+                    LazyColumn(Modifier.weight(1f)) {
+                        items(visibleResults, key = { "${it.provider}:${it.id}" }) { item ->
+                            SearchResultRow(item) { onOpen(item) }
+                            HorizontalDivider(color = HairlineDark)
+                        }
+                        if ((providerFilter == null || providerFilter == Provider.MovieBox) &&
+                            (hasMoreMovieBox || loadingMore || loadMoreError != null)
+                        ) {
+                            item {
+                                LoadMoreMovieBoxRow(
+                                    loading = loadingMore,
+                                    error = loadMoreError,
+                                    onClick = loadMoreMovieBox,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -348,7 +535,7 @@ private fun NoResults(query: String, onSuggestion: (String) -> Unit) {
         SectionEyebrow("Tidak ditemukan")
         Spacer(Modifier.height(Spacing.md))
         Text(
-            text = "\"$query\" tidak ada di MovieBox atau Internet Archive.",
+            text = "\"$query\" tidak ada di MovieBox, AniFam, atau Internet Archive.",
             style = EditorialType.headlineSm,
             color = TextHeadline,
         )
@@ -364,6 +551,77 @@ private fun NoResults(query: String, onSuggestion: (String) -> Unit) {
                     ChoicePill(topic, selected = false) { onSuggestion(topic) }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SearchHistorySection(
+    history: List<String>,
+    onPick: (String) -> Unit,
+    onRemove: (String) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        SectionEyebrow("Pencarian terakhir")
+        Spacer(Modifier.height(Spacing.sm))
+        history.forEach { term ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onPick(term) }
+                    .padding(start = Spacing.lg, end = Spacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = term,
+                    style = EditorialType.bodySm,
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier = Modifier.size(36.dp).clickable { onRemove(term) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("✕", style = EditorialType.caption, color = TextSecondary)
+                }
+            }
+        }
+    }
+}
+
+/** Trailing row of the MovieBox results: fetches the next page while keeping what is shown. */
+@Composable
+private fun LoadMoreMovieBoxRow(
+    loading: Boolean,
+    error: String?,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Spacing.lg, vertical = Spacing.lg),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        if (loading) {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth().height(2.dp),
+                color = JazeeraOrange,
+                trackColor = Graphite,
+            )
+            Spacer(Modifier.height(Spacing.sm))
+            Text("Memuat lebih banyak…", style = EditorialType.caption, color = TextSecondary)
+        } else {
+            ChoicePill("Muat lebih banyak", selected = false, onClick = onClick)
+        }
+        if (error != null) {
+            Spacer(Modifier.height(Spacing.xs))
+            Text(
+                text = friendlyErrorMessage(error),
+                style = EditorialType.caption,
+                color = TextSecondary,
+            )
         }
     }
 }

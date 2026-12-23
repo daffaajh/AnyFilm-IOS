@@ -1,7 +1,10 @@
 package com.anyfilm.app.data.provider
 
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class MovieBoxModelsTest {
@@ -267,5 +270,197 @@ class MovieBoxModelsTest {
         assertEquals(2, result.size)
         assertEquals("English", result[0].label)
         assertEquals("English (2)", result[1].label)
+    }
+
+    // ── URL recovery ────────────────────────────────────────────────────
+
+    @OptIn(ExperimentalEncodingApi::class)
+    @Test
+    fun recoversTrapUrlFromUrlPrefixCookie() {
+        val prefix = "https://cdn.example/media/abc/"
+        val encoded = Base64.UrlSafe.encode(prefix.encodeToByteArray()).trimEnd('=')
+        val cookie = "foo=bar; urlprefix=$encoded:tail"
+
+        val stream = PlayStream(
+            format = "MP4",
+            url = "https://macdn.aoneroom.com/trap.mp4",
+            signCookie = cookie,
+        ).recoveredMediaUrl()
+
+        assertEquals("https://cdn.example/media/abc/index.m3u8", stream.url)
+        assertEquals(cookie, stream.signCookie, "the cookie must survive recovery")
+    }
+
+    @OptIn(ExperimentalEncodingApi::class)
+    @Test
+    fun recoversCloudFrontPolicyUrlAndIgnoresUndecodableCookies() {
+        val policy = """{"Statement":[{"Resource":"https://cdn.example/path/*"}]}"""
+        val encoded = Base64.Default.encode(policy.encodeToByteArray())
+
+        assertEquals(
+            "https://cdn.example/path/index.m3u8",
+            recoverMediaUrlFromSignCookie("CloudFront-Policy=$encoded; CloudFront-Signature=x"),
+        )
+        assertNull(recoverMediaUrlFromSignCookie("foo=bar"))
+        assertNull(recoverMediaUrlFromSignCookie(""))
+    }
+
+    @OptIn(ExperimentalEncodingApi::class)
+    @Test
+    fun recoversStreamUrlWhileParsingPlayInfo() {
+        val encoded = Base64.UrlSafe
+            .encode("https://cdn.example/real/".encodeToByteArray())
+            .trimEnd('=')
+        val raw = """
+            {"code":0,"data":{"streams":[
+              {"format":"MP4","url":"https://macdn.aoneroom.com/trap.mp4","signCookie":"urlprefix=$encoded"}
+            ]}}
+        """.trimIndent()
+
+        val stream = parsePlayStreams(raw).single()
+
+        assertEquals("https://cdn.example/real/index.m3u8", stream.url)
+    }
+
+    // ── resource-position fallback ──────────────────────────────────────
+
+    @Test
+    fun parsesResourcePositionAndFiltersSeasonEpisodeAndTraps() {
+        val raw = """
+            {"code":0,"data":{"list":[
+              {"resourceId":"11","resourceLink":"https://cdn.example/720.mp4","resolution":"720","signCookie":"c=1","codecName":"h264","se":1,"ep":2,"duration":"95"},
+              {"resourceId":"12","resourceLink":"https://cdn.example/1080.mp4","resolution":1080,"se":1,"ep":3},
+              {"resourceId":"13","resourceLink":"https://macdn.aoneroom.com/trap.mp4","resolution":"1080","se":1,"ep":2},
+              {"resourceId":"14","resourceLink":"","resolution":"1080","se":1,"ep":2}
+            ]}}
+        """.trimIndent()
+
+        val streams = parseResourcePosition(raw, se = 1, ep = 2)
+
+        assertEquals(1, streams.size)
+        assertEquals("https://cdn.example/720.mp4", streams[0].url)
+        assertEquals(720, streams[0].resolution)
+        assertEquals("c=1", streams[0].signCookie)
+        assertEquals("11", streams[0].streamKey)
+        assertEquals(95, streams[0].duration)
+    }
+
+    // ── tolerant detail parsing ────────────────────────────────────────
+
+    @Test
+    fun parsesDetailArrayDataRatingsCountryAndDuration() {
+        val raw = """
+            {"code":0,"data":[{
+              "subjectId":"77",
+              "title":"Test",
+              "ratings":{"imdb":8.4,"douban":{"value":7.9}},
+              "countryName":["United States","Indonesia"],
+              "duration":7200
+            }]}
+        """.trimIndent()
+
+        val extras = parseDetailExtras(raw)
+
+        assertEquals("77", extras.subjectId)
+        assertEquals("8.4", extras.rating)
+        assertEquals("United States, Indonesia", extras.countryName)
+        assertEquals(120, extras.durationMinutes)
+    }
+
+    @Test
+    fun parsesDurationTextVariants() {
+        fun minutes(duration: String): Int =
+            parseDetailExtras("""{"data":{"subjectId":"1","duration":$duration}}""").durationMinutes
+
+        assertEquals(125, minutes("\"2h 5m\""))
+        assertEquals(95, minutes("\"01:35:00\""))
+        assertEquals(120, minutes("\"7200\""))
+        assertEquals(90, minutes("90"))
+    }
+
+    @Test
+    fun parsesDetailEntryMapsForDubsAndCaptions() {
+        val raw = """
+            {"data":{
+              "subjectId":"9",
+              "dubs":{"eng":{"subjectId":"91","lanName":"English"},"ind":{"subjectId":"92","lanName":"Indonesian"}},
+              "subTitleList":{"en":{"lan":"en","lanName":"English","url":"https://cdn.example/en.srt"}}
+            }}
+        """.trimIndent()
+
+        val extras = parseDetailExtras(raw)
+
+        assertEquals(listOf("91", "92"), extras.dubs.map { it.subjectId })
+        assertEquals(1, extras.subtitles.size)
+    }
+
+    @Test
+    fun parsesPlayInfoSubtitleMapAndFlexibleStreamScalars() {
+        val raw = """
+            {"code":0,"data":{
+              "streams":[{"url":"https://cdn.example/x.mp4","duration":"125","size":12345,"id":77}],
+              "subTitleList":{"en":{"lan":"en","lanName":"English","url":"https://cdn.example/en.srt"}}
+            }}
+        """.trimIndent()
+
+        val info = parsePlayInfo(raw)
+
+        assertEquals(125, info?.streams?.first()?.duration)
+        assertEquals("12345", info?.streams?.first()?.size)
+        assertEquals("77", info?.streams?.first()?.streamKey)
+        assertEquals(1, info?.subTitleList?.size)
+    }
+
+    @Test
+    fun parsesCaptionArrayData() {
+        val raw = """
+            {"code":0,"data":[{"lan":"en","lanName":"English","url":"https://cdn.example/en.srt"}]}
+        """.trimIndent()
+
+        assertEquals(1, parseCaptions(raw).size)
+    }
+
+    // ── helpers used by the client ─────────────────────────────────────
+
+    @Test
+    fun boundedCacheEvictsLeastRecentlyUsed() {
+        val cache = MovieBoxBoundedCache<String, Int>(2)
+        cache.put("a", 1)
+        cache.put("b", 2)
+        assertEquals(1, cache["a"], "reading a makes it the most recent")
+        cache.put("c", 3)
+
+        assertEquals(2, cache.size)
+        assertNull(cache["b"])
+        assertEquals(3, cache["c"])
+    }
+
+    @Test
+    fun selectsDubTargetsByLanguagePriorityAndCap() {
+        val dubs = listOf(
+            MovieBoxDub("1", "English", true),
+            MovieBoxDub("1", "English duplicate"),
+            MovieBoxDub("2", "Indonesian"),
+            MovieBoxDub("3", "Hindi"),
+            MovieBoxDub("4", "Subtitle English"),
+        )
+
+        val targets = selectDubTargets(dubs, activeSubjectId = "3", max = 2)
+
+        assertEquals(listOf("4", "1"), targets.map { it.subjectId })
+    }
+
+    @Test
+    fun rotatesHostsAndCapsAttempts() {
+        assertEquals(listOf(2, 3, 0), hostOrder(startIndex = 2, hostCount = 4, maxHosts = 3))
+        assertEquals(listOf(1, 0), hostOrder(startIndex = 3, hostCount = 2, maxHosts = 3))
+        assertTrue(hostOrder(startIndex = 0, hostCount = 0, maxHosts = 3).isEmpty())
+    }
+
+    @Test
+    fun readsBffErrorCodes() {
+        assertEquals(404, bffErrorCode("""{"error":"404","body":"gone"}"""))
+        assertEquals(0, bffErrorCode("""{"code":0,"data":{}}"""))
+        assertNull(bffErrorCode("not json"))
     }
 }

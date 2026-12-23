@@ -19,6 +19,20 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     ) {
         completionHandler([.banner, .list, .sound])
     }
+
+    // iOS relaunches the app in the background when a download finishes.
+    // Kotlin keeps the completion handler until every NSURLSession event has
+    // been handled by its download event pump.
+    func application(
+        _ application: UIApplication,
+        handleEventsForBackgroundURLSession identifier: String,
+        completionHandler: @escaping () -> Void
+    ) {
+        PlatformTransferBridge.shared.handleEventsForBackgroundURLSession(
+            identifier: identifier,
+            completionHandler: completionHandler
+        )
+    }
 }
 
 @main

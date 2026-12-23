@@ -2,6 +2,9 @@ package com.anyfilm.app.theme
 
 import androidx.compose.ui.graphics.Color
 
+// Single source of truth for color: raw hex values live only in this file.
+// Everything else (Theme.kt, screens, components) consumes semantic tokens.
+
 // ── Al Jazeera brand palette (DESIGN.md) ──────────────────────────────────
 val JazeeraOrange = Color(0xFFFA9000) // identity only: logo block + eyebrow bar
 val LiveRed = Color(0xFFC31833)       // live / breaking state only
@@ -36,3 +39,39 @@ val HeroPanel = Indigo
 // Only functional panels (newsletter-equivalent blocks) may use them.
 val SurfaceDark = Color(0xFF1F1F1F)
 val SurfaceHigher = Color(0xFF262626)
+
+// ── Semantic surfaces ────────────────────────────────────────────────────
+// Flat editorial stack: no shadows, depth comes from these fills alone.
+val SurfaceSunken = Color(0xFF101010)   // letterbox and below-canvas wells
+val SurfaceLow = Color(0xFF141414)      // recessed rows
+val SurfaceBase = CanvasDark           // page canvas
+val SurfaceRaised = SurfaceDark        // cards, sheets, functional panels
+val SurfaceOverlay = SurfaceHigher     // dialogs, popovers, sticky bars
+val SurfaceHighest = Color(0xFF2E2E2E) // topmost chips and skeletons
+
+// ── Semantic text ────────────────────────────────────────────────────────
+val TextTertiary = Slate // timestamps, metadata, disabled labels
+
+// ── Borders and dividers ─────────────────────────────────────────────────
+val BorderSubtle = SurfaceHigher
+val Border = HairlineDark
+val BorderStrong = Slate
+val BorderFocus = TextPrimary
+
+// ── Overlay and scrim ────────────────────────────────────────────────────
+val Scrim = Ink
+val OverlaySoft = Color(0x33000000)
+val Overlay = Color(0x99000000)
+val OverlayStrong = Color(0xCC000000)
+
+// ── Feedback ────────────────────────────────────────────────────────────
+val Error = LiveRed
+val OnError = Paper
+val ErrorContainer = Color(0xFF3A0E15)
+val OnErrorContainer = Color(0xFFFFD9DE)
+val Success = Color(0xFF4CAF7D)
+val OnSuccess = Ink
+val SuccessContainer = Color(0xFF0D2A1B)
+val OnSuccessContainer = Color(0xFFB7EACB)
+val Warning = Amber
+val OnWarning = Ink

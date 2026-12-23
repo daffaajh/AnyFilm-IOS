@@ -1,9 +1,14 @@
 package com.anyfilm.app
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateListOf
@@ -16,7 +21,12 @@ import com.anyfilm.app.data.WatchHistory
 import com.anyfilm.app.data.download.DownloadStore
 import com.anyfilm.app.theme.AnyFilmTheme
 import com.anyfilm.app.theme.CanvasDark
+import com.anyfilm.app.theme.EditorialType
+import com.anyfilm.app.theme.HairlineDark
+import com.anyfilm.app.theme.Spacing
+import com.anyfilm.app.theme.TextSecondary
 import com.anyfilm.app.ui.components.BottomBar
+import com.anyfilm.app.ui.components.DownloadBanner
 import com.anyfilm.app.ui.screens.DetailScreen
 import com.anyfilm.app.ui.screens.DownloadsScreen
 import com.anyfilm.app.ui.screens.HomeScreen
@@ -35,6 +45,11 @@ sealed interface Route {
 
 private val Tabs = listOf(Route.Home, Route.Search, Route.Downloads, Route.Profile)
 
+/** Same film, even when the metadata differs between entry points. */
+private fun isSameDetail(a: Route, b: Route): Boolean =
+    a is Route.Detail && b is Route.Detail &&
+        a.movie.id == b.movie.id && a.movie.provider == b.movie.provider
+
 @Composable
 fun App() {
     AnyFilmTheme {
@@ -46,13 +61,55 @@ fun App() {
             WatchHistory.load()
         }
 
-        val tabIndex = Tabs.indexOfFirst { it::class == current::class }
-        val push: (Route) -> Unit = { backStack.add(it) }
+        // Push without piling duplicates: an identical route on top is a no-op
+        // and reopening an already-open Detail pops back to it instead.
+        val push: (Route) -> Unit = { route ->
+            val existing = when {
+                backStack.last() == route -> backStack.lastIndex
+                route is Route.Detail -> backStack.indexOfLast { isSameDetail(it, route) }
+                else -> -1
+            }
+            if (existing >= 0) {
+                while (backStack.lastIndex > existing) backStack.removeAt(backStack.lastIndex)
+            } else {
+                backStack.add(route)
+            }
+        }
         val pop: () -> Unit = {
             if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
         }
+        // Tabs are roots: selecting one replaces the stack instead of stacking,
+        // and selecting the current tab changes nothing.
+        val selectTab: (Int) -> Unit = { index ->
+            val tab = Tabs[index]
+            if (backStack.last() != tab) {
+                backStack.clear()
+                backStack.add(tab)
+            }
+        }
+        // The banner opens Downloads on top of the current screen so back
+        // returns to where it was opened from.
+        val openDownloads: () -> Unit = {
+            if (backStack.last() != Route.Downloads) push(Route.Downloads)
+        }
+
+        val tabIndex = Tabs.indexOfFirst { it::class == current::class }
+        // Pushed tab screens need a way back; Search draws its own header.
+        val showShellBack = backStack.size > 1 && tabIndex >= 0 && current != Route.Search
 
         Column(Modifier.fillMaxSize().background(CanvasDark)) {
+            if (showShellBack) {
+                Text(
+                    text = "‹ Back",
+                    style = EditorialType.bodySm,
+                    color = TextSecondary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = pop)
+                        .padding(horizontal = Spacing.lg, vertical = Spacing.md),
+                )
+                HorizontalDivider(color = HairlineDark)
+            }
             Box(Modifier.weight(1f)) {
                 when (current) {
                     Route.Home -> HomeScreen(
@@ -113,11 +170,9 @@ fun App() {
                     )
                 }
             }
+            DownloadBanner(onOpenDownloads = openDownloads)
             if (tabIndex >= 0) {
-                BottomBar(activeIndex = tabIndex, onSelect = { index ->
-                    backStack.clear()
-                    backStack.add(Tabs[index])
-                })
+                BottomBar(activeIndex = tabIndex, onSelect = selectTab)
             }
         }
     }

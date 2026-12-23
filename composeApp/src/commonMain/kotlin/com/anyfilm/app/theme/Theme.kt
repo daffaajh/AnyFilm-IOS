@@ -1,15 +1,14 @@
 package com.anyfilm.app.theme
 
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.Color
 
 // Dark polarity of the Al Jazeera system: near-black canvas, mist text,
 // orange kept for identity markers, live-red reserved for LIVE/breaking.
-// Every slot is mapped explicitly so no Material baseline (purple) leaks in.
+// Every slot is mapped explicitly to a theme token so no Material baseline
+// (purple, Roboto, default radii) leaks in.
 private val DarkColors = darkColorScheme(
     primary = TextPrimary,          // actions are quiet pills; orange is identity-only
     onPrimary = Ink,
@@ -22,32 +21,51 @@ private val DarkColors = darkColorScheme(
     onSecondaryContainer = TextPrimary,
     tertiary = TextPrimary,
     onTertiary = Ink,
-    tertiaryContainer = SurfaceDark,
+    tertiaryContainer = SurfaceRaised,
     onTertiaryContainer = TextPrimary,
-    background = CanvasDark,
+    background = SurfaceBase,
     onBackground = TextPrimary,
-    surface = CanvasDark,
+    surface = SurfaceBase,
     onSurface = TextPrimary,
-    surfaceVariant = SurfaceDark,
+    surfaceVariant = SurfaceRaised,
     onSurfaceVariant = TextSecondary,
-    surfaceTint = CanvasDark,       // never tint surfaces
+    surfaceTint = SurfaceBase,      // never tint surfaces
     inverseSurface = Soft,
     inverseOnSurface = Charcoal,
-    error = LiveRed,               // the one semantic signal: errors/urgency
-    onError = Paper,
-    errorContainer = Color(0xFF3A0E15),
-    onErrorContainer = Color(0xFFFFD9DE),
-    outline = HairlineDark,
-    outlineVariant = SurfaceHigher,
-    scrim = Ink,
+    error = Error,                 // the one semantic signal: errors/urgency
+    onError = OnError,
+    errorContainer = ErrorContainer,
+    onErrorContainer = OnErrorContainer,
+    outline = Border,
+    outlineVariant = BorderSubtle,
+    scrim = Scrim,
+    surfaceBright = SurfaceHighest,
+    surfaceDim = SurfaceSunken,
+    surfaceContainerLowest = SurfaceSunken,
+    surfaceContainerLow = SurfaceLow,
+    surfaceContainer = SurfaceRaised,
+    surfaceContainerHigh = SurfaceOverlay,
+    surfaceContainerHighest = SurfaceHighest,
+    primaryFixed = TextPrimary,
+    primaryFixedDim = TextSecondary,
+    onPrimaryFixed = Ink,
+    onPrimaryFixedVariant = Charcoal,
+    secondaryFixed = Paper,
+    secondaryFixedDim = Soft,
+    onSecondaryFixed = Ink,
+    onSecondaryFixedVariant = Slate,
+    tertiaryFixed = Mist,
+    tertiaryFixedDim = Silver,
+    onTertiaryFixed = Ink,
+    onTertiaryFixedVariant = Slate,
 )
 
 private val AppShapes = Shapes(
-    extraSmall = RoundedCornerShape(Radius.xs),
-    small = RoundedCornerShape(Radius.sm),
-    medium = RoundedCornerShape(Radius.md),
-    large = RoundedCornerShape(Radius.lg),
-    extraLarge = RoundedCornerShape(Radius.xl),
+    extraSmall = BadgeShape,
+    small = TagShape,
+    medium = CardShape,
+    large = PillShape,
+    extraLarge = InputShape,
 )
 
 @Composable

@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anyfilm.app.data.download.DownloadStatus
@@ -26,14 +27,69 @@ import com.anyfilm.app.data.download.DownloadStore
 import com.anyfilm.app.theme.Amber
 import com.anyfilm.app.theme.CanvasDark
 import com.anyfilm.app.theme.EditorialType
+import com.anyfilm.app.theme.Graphite
 import com.anyfilm.app.theme.HairlineDark
 import com.anyfilm.app.theme.Ink
 import com.anyfilm.app.theme.Spacing
+import com.anyfilm.app.theme.SurfaceDark
 import com.anyfilm.app.theme.TextHeadline
 import com.anyfilm.app.theme.TextSecondary
 
 private val Tabs = listOf("Home", "Search", "Downloads", "Profile")
 private const val DownloadsTab = 2
+
+/**
+ * Global download strip above the tab bar, shown on every screen while a
+ * download is active: thin progress line, title and percent. Tapping it opens
+ * Downloads. Reads the shared store so it stays live without a call-site state.
+ */
+@Composable
+fun DownloadBanner(onOpenDownloads: () -> Unit, modifier: Modifier = Modifier) {
+    val jobs = DownloadStore.active
+    val job = jobs.firstOrNull { it.status == DownloadStatus.Running }
+        ?: jobs.firstOrNull { it.status == DownloadStatus.Queued }
+        ?: jobs.firstOrNull()
+        ?: return
+    val progress = job.progress.coerceIn(0f, 1f)
+
+    Column(
+        modifier
+            .fillMaxWidth()
+            .background(SurfaceDark)
+            .clickable(onClick = onOpenDownloads),
+    ) {
+        // The thin progress line doubles as the strip's top rule.
+        Box(Modifier.fillMaxWidth().height(2.dp).background(Graphite)) {
+            Box(
+                Modifier
+                    .fillMaxWidth(progress)
+                    .height(2.dp)
+                    .background(Amber),
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Spacing.lg, vertical = Spacing.sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = job.title,
+                style = EditorialType.caption,
+                color = TextHeadline,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(Spacing.sm))
+            Text(
+                text = "${(progress * 100).toInt()}%",
+                style = EditorialType.caption,
+                color = Amber,
+            )
+        }
+    }
+}
 
 /** Flat editorial tab bar: amber marker over the active label (the network
  *  active token), hairline rule above, small count badge on Downloads. */

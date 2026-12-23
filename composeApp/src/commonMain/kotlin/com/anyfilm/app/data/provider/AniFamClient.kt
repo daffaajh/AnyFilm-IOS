@@ -37,6 +37,10 @@ data class AniFamInfo(
     val genres: List<String>,
     val subCount: Int,
     val dubCount: Int,
+    /** Related titles; entries carry a [AniFamRelated.relation] label. */
+    val related: List<AniFamRelated> = emptyList(),
+    /** Algorithmic recommendations; same item shape as related, no relation. */
+    val recommended: List<AniFamRelated> = emptyList(),
 )
 
 /** One episode row from `/api/v1/app/anime/{id}/episodes`. */
@@ -47,6 +51,31 @@ data class AniFamEpisode(
     val hasSub: Boolean,
     val hasDub: Boolean,
 )
+
+/**
+ * One related/recommended anime card from the detail payload. Both lists use
+ * the same shape; only related entries carry a `relation` (e.g. "sequel").
+ */
+data class AniFamRelated(
+    val id: Int,
+    val title: String,
+    val posterUrl: String,
+    val type: String = "",
+    val relation: String = "",
+    val episodeCount: Int = 0,
+    val subCount: Int = 0,
+    val dubCount: Int = 0,
+    val score: Double = 0.0,
+) {
+    /** Reuses the shared card/navigation model. */
+    fun asMovie(): Movie = Movie(
+        id = id.toString(),
+        title = title,
+        year = type.takeIf { it.isNotBlank() },
+        posterUrl = posterUrl,
+        provider = Provider.AniFam,
+    )
+}
 
 data class AniFamSubtitle(val label: String, val url: String)
 
@@ -145,6 +174,8 @@ class AniFamClient {
             genres = genres,
             subCount = obj.intValue("sub") ?: 0,
             dubCount = obj.intValue("dub") ?: 0,
+            related = obj.array("related").mapNotNull { (it as? JsonObject)?.toAniFamRelated() },
+            recommended = obj.array("recommended").mapNotNull { (it as? JsonObject)?.toAniFamRelated() },
         )
     }
 
@@ -330,6 +361,22 @@ private fun JsonObject.toAniFamMovie(requirePoster: Boolean): Movie? {
         year = text("year") ?: text("type"),
         posterUrl = poster,
         provider = Provider.AniFam,
+    )
+}
+
+/** Related/recommended card; `eps` is sometimes an object, so it degrades to 0. */
+private fun JsonObject.toAniFamRelated(): AniFamRelated? {
+    val id = intValue("id") ?: return null
+    return AniFamRelated(
+        id = id,
+        title = text("title") ?: text("title_jp") ?: "Anime #$id",
+        posterUrl = text("poster").absoluteAniFamUrl().orEmpty(),
+        type = text("type") ?: "",
+        relation = text("relation") ?: "",
+        episodeCount = intValue("eps") ?: 0,
+        subCount = intValue("sub") ?: 0,
+        dubCount = intValue("dub") ?: 0,
+        score = doubleValue("score") ?: 0.0,
     )
 }
 

@@ -6,6 +6,8 @@ import kotlinx.cinterop.convert
 import kotlinx.cinterop.usePinned
 import platform.Foundation.NSDocumentDirectory
 import platform.Foundation.NSFileManager
+import platform.Foundation.NSFileProtectionComplete
+import platform.Foundation.NSFileProtectionKey
 import platform.Foundation.NSFileSize
 import platform.Foundation.NSNumber
 import platform.Foundation.NSProcessInfo
@@ -23,6 +25,16 @@ import platform.posix.open
 import platform.posix.read
 import platform.posix.rename
 import platform.posix.write
+
+@OptIn(ExperimentalForeignApi::class)
+private fun protectFile(path: String) {
+    // Strongest iOS data-protection class: encrypted at rest and unreadable while locked.
+    NSFileManager.defaultManager.setAttributes(
+        mapOf(NSFileProtectionKey to NSFileProtectionComplete),
+        ofItemAtPath = path,
+        error = null,
+    )
+}
 
 @OptIn(ExperimentalForeignApi::class)
 actual object PlatformFiles {
@@ -85,10 +97,15 @@ actual object PlatformFiles {
     actual fun move(fromName: String, toName: String): Boolean {
         val from = path(fromName)
         val to = path(toName)
-        if (rename(from, to) == 0) return true
+        if (rename(from, to) == 0) {
+            protectFile(to)
+            return true
+        }
         // Fallback when the destination blocks the rename (e.g. different volume).
         NSFileManager.defaultManager.removeItemAtPath(to, error = null)
-        return NSFileManager.defaultManager.moveItemAtPath(from, to, null)
+        return NSFileManager.defaultManager.moveItemAtPath(from, to, null).also { moved ->
+            if (moved) protectFile(to)
+        }
     }
 
     actual fun exists(name: String): Boolean =
@@ -122,6 +139,11 @@ actual class FileSink actual constructor(path: String, append: Boolean) {
         0x1A4,
     )
     private var closed = false
+
+    init {
+        // Protect the freshly created/opened file (the .part file of a download too).
+        if (fd >= 0) protectFile(path)
+    }
 
     actual fun write(bytes: ByteArray, offset: Int, length: Int) {
         if (fd < 0 || closed || length <= 0) return

@@ -5,6 +5,7 @@ import com.anyfilm.app.data.Provider
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
@@ -17,6 +18,8 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 
 @Serializable
 data class MovieBoxSubject(
@@ -51,13 +54,17 @@ data class MovieBoxSubject(
         ?: ""
 }
 
-private val json = Json { ignoreUnknownKeys = true }
+private val json = Json {
+    ignoreUnknownKeys = true
+    coerceInputValues = true
+}
 
 private fun JsonElement?.imageUrl(): String? {
     val raw = when (this) {
         is JsonPrimitive -> content
         is JsonObject -> (this["url"] ?: this["webpUrl"] ?: this["thumbUrl"])
             ?.let { (it as? JsonPrimitive)?.content }
+        is JsonArray -> firstOrNull()?.imageUrl()
         else -> null
     }?.trim().orEmpty()
     if (raw.isEmpty() || raw == "null") return null
@@ -96,9 +103,12 @@ fun parseMovieBoxPage(raw: String): List<Movie> {
     val data = root["data"]
     val elements: List<JsonElement> = when (data) {
         is JsonArray -> data
-        is JsonObject -> listOf("items", "list", "subjects")
-            .mapNotNull { key -> data[key] as? JsonArray }
-            .flatten()
+        is JsonObject -> {
+            val list = listOf("items", "list", "subjects", "movieList")
+                .firstNotNullOfOrNull { key -> (data[key] as? JsonArray)?.takeIf { it.isNotEmpty() } }
+            // A bare subject object (detail-style payload) still yields one card.
+            list ?: listOf(data)
+        }
         else -> emptyList()
     }
     return elements.mapNotNull { parseMovieBoxSubject(it)?.toMovie() }
@@ -118,12 +128,12 @@ data class MovieBoxSeason(
 
 fun parseSeasons(raw: String): List<MovieBoxSeason> {
     val root = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return emptyList()
-    val data = root["data"] as? JsonObject ?: root
-    val seasons = data["seasons"] as? JsonArray ?: return emptyList()
+    val data = root.dataObject()
+    val seasons = data.firstItems("seasons", "seasonList", "list")
     return seasons.mapNotNull { element ->
         val obj = element as? JsonObject ?: return@mapNotNull null
-        val se = obj.number("se") ?: return@mapNotNull null
-        val maxEp = obj.number("maxEp") ?: 0
+        val se = obj.number("se") ?: obj.number("season") ?: return@mapNotNull null
+        val maxEp = obj.number("maxEp") ?: obj.number("episodeCount") ?: obj.number("totalEpisode") ?: 0
         if (se <= 0 || maxEp <= 0) null else MovieBoxSeason(se, maxEp)
     }
 }
@@ -142,8 +152,9 @@ private fun JsonElement.textValue(): String? = when (this) {
  */
 fun parseMovieBoxSections(raw: String): List<MovieBoxSection> {
     val root = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return emptyList()
-    val data = root["data"] as? JsonObject ?: root
-    val rows = data["items"] as? JsonArray ?: data["sections"] as? JsonArray ?: return emptyList()
+    val data = root.dataObject()
+    val rows = data.firstItems("items", "sections")
+    if (rows.isEmpty()) return emptyList()
     return rows.mapNotNull { element ->
         val obj = element as? JsonObject ?: return@mapNotNull null
         val type = (obj["type"] as? JsonPrimitive)?.content.orEmpty()
@@ -171,7 +182,7 @@ data class PlayInfoResponse(
 data class PlayInfoData(
     val streams: List<PlayStream> = emptyList(),
     val streamList: List<PlayStream> = emptyList(),
-    val subTitleList: List<MovieBoxSubtitle> = emptyList(),
+    @Serializable(with = SubtitleListSerializer::class) val subTitleList: List<MovieBoxSubtitle> = emptyList(),
     // Caption aliases differ per endpoint, so keep the raw element and normalize it lazily.
     val subtitles: JsonElement? = null,
     val displayResolutions: String = "",
@@ -195,17 +206,46 @@ private object FlexibleStringSerializer : KSerializer<String> {
     override fun serialize(encoder: Encoder, value: String) = encoder.encodeString(value)
 }
 
+/** Reads `duration` whether the BFF sends `95`, `"95"` or `95.0`. */
+private object FlexibleIntSerializer : KSerializer<Int> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("MovieBoxFlexibleInt", PrimitiveKind.INT)
+
+    override fun deserialize(decoder: Decoder): Int {
+        if (decoder is JsonDecoder) {
+            val content = (decoder.decodeJsonElement() as? JsonPrimitive)?.content.orEmpty()
+            return content.toDoubleOrNull()?.toInt() ?: 0
+        }
+        return decoder.decodeInt()
+    }
+
+    override fun serialize(encoder: Encoder, value: Int) = encoder.encodeInt(value)
+}
+
+/** Caption lists arrive as arrays, single objects or language-keyed maps. */
+private object SubtitleListSerializer : KSerializer<List<MovieBoxSubtitle>> {
+    private val delegate = ListSerializer(MovieBoxSubtitle.serializer())
+
+    override val descriptor: SerialDescriptor = delegate.descriptor
+
+    override fun deserialize(decoder: Decoder): List<MovieBoxSubtitle> =
+        if (decoder is JsonDecoder) decoder.decodeJsonElement().subtitleEntries() else emptyList()
+
+    override fun serialize(encoder: Encoder, value: List<MovieBoxSubtitle>) =
+        encoder.encodeSerializableValue(delegate, value)
+}
+
 @Serializable
 data class PlayStream(
     val format: String = "",
     val url: String = "",
     val resolutions: String = "",
-    val size: String = "",
-    val duration: Int = 0,
+    @Serializable(with = FlexibleStringSerializer::class) val size: String = "",
+    @Serializable(with = FlexibleIntSerializer::class) val duration: Int = 0,
     val codecName: String = "",
     val signCookie: String = "",
-    @SerialName("id") val id: String = "",
-    @SerialName("streamId") val streamId: String = "",
+    @SerialName("id") @Serializable(with = FlexibleStringSerializer::class) val id: String = "",
+    @SerialName("streamId") @Serializable(with = FlexibleStringSerializer::class) val streamId: String = "",
     @Serializable(with = FlexibleStringSerializer::class) val quality: String = "",
     @SerialName("resolution") @Serializable(with = FlexibleStringSerializer::class) val resolutionField: String = "",
     @Serializable(with = FlexibleStringSerializer::class) val height: String = "",
@@ -273,6 +313,97 @@ fun isPlaceholderMediaUrl(url: String): Boolean {
     return lower.isEmpty() || PLACEHOLDER_MARKERS.any { lower.contains(it) }
 }
 
+// ── Expired / trap URL recovery ─────────────────────────────────────────
+
+/**
+ * Reads a cookie value (`urlprefix=...`, `CloudFront-Policy=...`) out of a raw
+ * Cookie header. Cookies are `; `-separated, so the value ends at the next `;`.
+ */
+private fun cookieValue(cookie: String, name: String): String? {
+    val start = cookie.indexOf(name, ignoreCase = true)
+    if (start < 0) return null
+    val valueStart = start + name.length
+    val end = cookie.indexOf(';', valueStart).let { if (it < 0) cookie.length else it }
+    return cookie.substring(valueStart, end).trim().takeIf { it.isNotEmpty() }
+}
+
+/** Decodes base64 whether it is padded, unpadded, URL-safe or standard. */
+@OptIn(ExperimentalEncodingApi::class)
+private fun decodeBase64Loose(value: String): String? {
+    val compact = value.trim()
+        .replace("%3D", "=", ignoreCase = true)
+        .filterNot { it == '\n' || it == '\r' || it == ' ' }
+    if (compact.isEmpty()) return null
+    val padded = compact + "=".repeat((4 - compact.length % 4) % 4)
+    runCatching { Base64.UrlSafe.decode(padded).decodeToString() }.getOrNull()?.let { return it }
+    val standard = padded.replace('-', '+').replace('_', '/').replace('~', '/')
+    return runCatching { Base64.Default.decode(standard).decodeToString() }.getOrNull()
+}
+
+/** Turns a signed media prefix into an HLS URL (AVPlayer cannot play DASH). */
+private fun mediaIndexUrl(prefix: String): String? {
+    var url = prefix.trim()
+    if (!url.startsWith("https://", ignoreCase = true)) return null
+    if (url.endsWith("*")) url = url.dropLast(1)
+    url = url.trimEnd('/')
+    if (url.isEmpty() || isPlaceholderMediaUrl(url)) return null
+    // Already a file (index.m3u8, movie.mp4): keep it untouched.
+    if (url.substringAfterLast('/').contains('.')) return url
+    return "$url/index.m3u8"
+}
+
+private fun cloudFrontUrl(cookie: String): String? {
+    val policy = cookieValue(cookie, "CloudFront-Policy=")
+        ?: cookieValue(cookie, "Policy=")
+        ?: return null
+    val decoded = decodeBase64Loose(policy) ?: return null
+    val root = runCatching { json.parseToJsonElement(decoded) as? JsonObject }.getOrNull() ?: return null
+    val statement = when (val value = root["Statement"]) {
+        is JsonArray -> value.firstOrNull { it is JsonObject }
+        is JsonObject -> value
+        else -> null
+    } as? JsonObject ?: return null
+    val resource = when (val value = statement["Resource"]) {
+        is JsonPrimitive -> value.content
+        is JsonArray -> value.firstOrNull()?.let { (it as? JsonPrimitive)?.content }
+        else -> null
+    } ?: return null
+    return mediaIndexUrl(resource)
+}
+
+private fun urlPrefixUrl(cookie: String): String? {
+    val raw = cookieValue(cookie, "urlprefix=") ?: return null
+    // The value is base64 followed by an optional `:...` suffix.
+    val encoded = raw.substringBefore(':').substringBefore(';')
+    val decoded = decodeBase64Loose(encoded) ?: return null
+    return mediaIndexUrl(decoded)
+}
+
+/**
+ * Best-effort recovery of an expired/trap media URL from its `signCookie`:
+ * CloudFront policies and `urlprefix=` both encode the (still valid) media prefix.
+ */
+fun recoverMediaUrlFromSignCookie(signCookie: String): String? {
+    if (signCookie.isBlank()) return null
+    return cloudFrontUrl(signCookie) ?: urlPrefixUrl(signCookie)
+}
+
+/** Swaps a placeholder/expired URL for the one hidden in [signCookie], when decodable. */
+fun PlayStream.recoveredMediaUrl(): PlayStream {
+    val current = url.trim()
+    if (current.isNotEmpty() && !isPlaceholderMediaUrl(current)) return this
+    val decoded = recoverMediaUrlFromSignCookie(signCookie) ?: return this
+    if (isPlaceholderMediaUrl(decoded)) return this
+    return copy(url = decoded)
+}
+
+/** HTTP-ish error code from `{"error":"404"}` or a BFF `code` field. */
+fun bffErrorCode(raw: String): Int? {
+    val root = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return null
+    val value = (root["error"] ?: root["code"]) as? JsonPrimitive ?: return null
+    return value.content.toIntOrNull()
+}
+
 /**
  * AVPlayer cannot play DASH manifests and the provider sometimes returns them,
  * which shows as a black player with a ticking clock. Placeholder/anti-piracy
@@ -325,11 +456,24 @@ fun List<PlayStream>.autoStream(cellular: Boolean): PlayStream? {
         ?: firstOrNull()
 }
 
-fun parsePlayInfo(raw: String): PlayInfoData? = try {
-    json.decodeFromString<PlayInfoResponse>(raw).data
-} catch (_: Exception) {
-    null
+fun parsePlayInfo(raw: String): PlayInfoData? {
+    val root = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+    val decoded = root?.let { obj ->
+        val candidate: JsonElement = when (val data = obj["data"]) {
+            is JsonObject -> data
+            is JsonArray -> data.firstOrNull { it is JsonObject } ?: obj
+            else -> obj
+        }
+        runCatching { json.decodeFromJsonElement<PlayInfoData>(candidate) }.getOrNull()
+            ?: runCatching { json.decodeFromJsonElement<PlayInfoData>(obj) }.getOrNull()
+    } ?: runCatching { json.decodeFromString<PlayInfoResponse>(raw).data }.getOrNull()
+    return decoded?.withRecoveredStreams()
 }
+
+private fun PlayInfoData.withRecoveredStreams(): PlayInfoData = copy(
+    streams = streams.map { it.recoveredMediaUrl() },
+    streamList = streamList.map { it.recoveredMediaUrl() },
+)
 
 fun parsePlayStreams(raw: String): List<PlayStream> = parsePlayInfo(raw)?.let { data ->
     data.streams.ifEmpty { data.streamList }
@@ -378,6 +522,9 @@ data class MovieBoxDetailExtras(
     val dubs: List<MovieBoxDub> = emptyList(),
     val resources: List<MovieBoxResource> = emptyList(),
     val subtitles: List<MovieBoxSubtitle> = emptyList(),
+    val rating: String = "",
+    val countryName: String = "",
+    val durationMinutes: Int = 0,
 ) {
     /** subjectType 2 is a series; everything else is treated as a film. */
     val isTvShow: Boolean get() = subjectType == 2
@@ -385,7 +532,6 @@ data class MovieBoxDetailExtras(
 
 private fun JsonObject.text(key: String): String? {
     val value = this[key] as? JsonPrimitive ?: return null
-    if (value.isString) return value.content.takeIf { it.isNotBlank() && it != "null" }
     return value.content.takeIf { it.isNotBlank() && it != "null" }
 }
 
@@ -397,19 +543,138 @@ private fun JsonObject.flag(key: String): Boolean =
 
 private fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
 
-private fun JsonObject.items(key: String): JsonArray = this[key] as? JsonArray ?: JsonArray(emptyList())
+/** `data` may be an object, an array of objects, or missing entirely. */
+private fun JsonObject.dataObject(): JsonObject {
+    val raw = this["data"]
+    val obj = when (raw) {
+        is JsonObject -> raw
+        is JsonArray -> (raw.firstOrNull { it is JsonObject && it.containsKey("subjectId") }
+            ?: raw.firstOrNull { it is JsonObject }) as? JsonObject
+        else -> null
+    }
+    return obj ?: this
+}
+
+private val ENTRY_KEYS = setOf(
+    "subjectId", "resourceId", "url", "src", "lan", "lanName", "id", "streamId", "name",
+)
+
+/**
+ * Reads a list field that may be an array, a single entry object or a map of
+ * entries keyed by language/id (`{"eng": {...}, "ind": {...}}`).
+ */
+private fun JsonObject.entryList(key: String): JsonArray = when (val value = this[key]) {
+    is JsonArray -> value
+    is JsonObject -> {
+        if (ENTRY_KEYS.any { value.containsKey(it) }) {
+            JsonArray(listOf(value))
+        } else {
+            val nested = value.values.filterIsInstance<JsonObject>()
+            if (nested.isNotEmpty() && nested.size == value.size) JsonArray(nested) else JsonArray(listOf(value))
+        }
+    }
+    else -> JsonArray(emptyList())
+}
+
+private fun JsonObject.items(key: String): JsonArray = entryList(key)
 
 private fun JsonObject.firstItems(vararg keys: String): JsonArray {
     for (key in keys) {
-        val value = this[key] as? JsonArray
-        if (value != null && value.isNotEmpty()) return value
+        val value = entryList(key)
+        if (value.isNotEmpty()) return value
     }
     return JsonArray(emptyList())
 }
 
+// ── Loose scalars (ratings, countries, durations) ──────────────────────
+
+private fun JsonElement.ratingValues(limit: Int = 8): List<String> = when (this) {
+    is JsonPrimitive -> content
+        .takeIf { it.isNotBlank() && it != "null" && it.toDoubleOrNull() != null }
+        ?.let { listOf(it) }
+        .orEmpty()
+    is JsonObject -> {
+        val preferred = sequenceOf("imdb", "value", "score", "rating", "tomato", "douban")
+            .mapNotNull { key -> this[key]?.ratingValues(limit) }
+            .firstOrNull()
+        preferred ?: values.flatMap { it.ratingValues(limit) }
+    }
+    is JsonArray -> take(limit).flatMap { it.ratingValues(limit) }
+    else -> emptyList()
+}
+
+private fun JsonObject.ratingText(): String =
+    sequenceOf("imdbRatingValue", "imdbRating", "rating", "score", "ratingValue")
+        .mapNotNull { text(it) }
+        .firstOrNull()
+        ?: (this["ratings"] ?: this["rating"])?.ratingValues()?.firstOrNull().orEmpty()
+
+private fun JsonElement.countryNames(limit: Int = 6): List<String> = when (this) {
+    is JsonPrimitive -> content.split(',', '/')
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && it != "null" }
+        .take(limit)
+    is JsonObject -> {
+        val named = sequenceOf("name", "countryName", "title", "text")
+            .mapNotNull { key -> (this[key] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() && it != "null" } }
+            .firstOrNull()
+        if (named != null) listOf(named) else values.flatMap { it.countryNames(limit) }.take(limit)
+    }
+    is JsonArray -> flatMap { it.countryNames(limit) }.take(limit)
+    else -> emptyList()
+}
+
+private fun JsonObject.countryText(): String =
+    (this["countryName"] ?: this["country"] ?: this["countries"] ?: this["region"])
+        ?.countryNames()
+        ?.distinct()
+        ?.joinToString(", ")
+        .orEmpty()
+
+private fun JsonElement.durationText(): String? = when (this) {
+    is JsonPrimitive -> content.takeIf { it.isNotBlank() && it != "null" }
+    is JsonObject -> sequenceOf("value", "text", "duration", "minutes", "seconds")
+        .mapNotNull { key -> this[key]?.durationText() }
+        .firstOrNull()
+    is JsonArray -> firstOrNull()?.durationText()
+    else -> null
+}
+
+/** Understands `7200` (seconds), `120` (minutes), `02:05:00`, `2h 5m` and `125 min`. */
+private fun String.toDurationMinutes(): Int? {
+    val value = trim().lowercase()
+    if (value.isEmpty()) return null
+    Regex("""^(\d{1,3}):(\d{2})(?::(\d{2}))?$""").find(value)?.let { match ->
+        val first = match.groupValues[1].toInt()
+        val second = match.groupValues[2].toInt()
+        val third = match.groupValues[3].toIntOrNull()
+        return if (third != null) first * 60 + second + if (third >= 30) 1 else 0
+        else first + if (second >= 30) 1 else 0
+    }
+    val hours = Regex("""(\d+)\s*(?:h|hr|hour)""").find(value)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+    val minutes = Regex("""(\d+)\s*(?:m|min|minute)""").find(value)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+    if (hours > 0 || minutes > 0) return hours * 60 + minutes
+    val seconds = Regex("""(\d+)\s*(?:s|sec|second)""").find(value)?.groupValues?.get(1)?.toIntOrNull()
+    if (seconds != null) return (seconds + 30) / 60
+    val numeric = value.toDoubleOrNull() ?: return null
+    if (numeric <= 0) return null
+    // The BFF mixes seconds (7200) and minutes (120): big values are seconds.
+    return if (numeric >= 1000) (numeric / 60.0).toInt() else numeric.toInt()
+}
+
+private fun JsonObject.durationMinutes(): Int =
+    (this["duration"] ?: this["runtime"] ?: this["durationMinutes"] ?: this["totalDuration"])
+        ?.durationText()
+        ?.toDurationMinutes()
+        ?: 0
+
 fun parseDetailExtras(raw: String, fallbackSubjectId: String = ""): MovieBoxDetailExtras {
-    val root = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return MovieBoxDetailExtras(fallbackSubjectId)
-    val data = root.obj("data") ?: root
+    val root = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+        ?: return MovieBoxDetailExtras(fallbackSubjectId)
+    // `data` can be an array on some BFF versions, and the real fields may sit
+    // under data.subject on others.
+    val rawData = root.dataObject()
+    val data = rawData.obj("subject")?.let { JsonObject(rawData + it) } ?: rawData
     val subjectId = data.text("subjectId") ?: fallbackSubjectId
 
     val dubs = data.items("dubs").mapNotNull { element ->
@@ -470,14 +735,22 @@ fun parseDetailExtras(raw: String, fallbackSubjectId: String = ""): MovieBoxDeta
         dubs = dubs,
         resources = resources,
         subtitles = dedupeSubtitles(subtitles),
+        rating = data.ratingText(),
+        countryName = data.countryText(),
+        durationMinutes = data.durationMinutes(),
     )
 }
 
 /** Parses caption payloads from get-ext-captions / get-stream-captions / web caption. */
 fun parseCaptions(raw: String): List<MovieBoxSubtitle> = try {
     val root = json.parseToJsonElement(raw) as? JsonObject ?: return emptyList()
-    val data = root.obj("data") ?: root
-    dedupeSubtitles(data.firstItems("extCaptions", "captions", "subTitleList", "list").subtitleEntries())
+    val data: JsonElement = root["data"] ?: root
+    val captions = when (data) {
+        is JsonArray -> data.subtitleEntries()
+        is JsonObject -> data.firstItems("extCaptions", "captions", "subTitleList", "list").subtitleEntries()
+        else -> emptyList()
+    }
+    dedupeSubtitles(captions)
 } catch (_: Exception) {
     emptyList()
 }
@@ -486,7 +759,17 @@ fun parseCaptions(raw: String): List<MovieBoxSubtitle> = try {
 private fun JsonElement?.subtitleEntries(): List<MovieBoxSubtitle> {
     val array = when (this) {
         is JsonArray -> this
-        is JsonObject -> (this["list"] ?: this["items"] ?: this["subTitleList"]) as? JsonArray
+        is JsonObject -> {
+            val known = this["list"] ?: this["items"] ?: this["subTitleList"]
+            when (known) {
+                is JsonArray -> known
+                is JsonObject -> JsonArray(listOf(known))
+                else -> {
+                    val nested = values.filterIsInstance<JsonObject>()
+                    if (nested.isNotEmpty() && nested.size == size) JsonArray(nested) else JsonArray(listOf(this))
+                }
+            }
+        }
         else -> null
     } ?: return emptyList()
     return array.mapNotNull { element ->
@@ -546,3 +829,94 @@ fun parseResourceMirrors(raw: String): List<ResourceItem> = try {
 } catch (_: Exception) {
     emptyList()
 }
+
+/**
+ * Parses `/subject-api/resource-position/v2` (fresh link for a dead stream).
+ * Entries for another season/episode and trap URLs are dropped.
+ */
+fun parseResourcePosition(raw: String, se: Int = 0, ep: Int = 0): List<PlayStream> {
+    val root = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return emptyList()
+    val data: JsonElement = root["data"] ?: return emptyList()
+    val entries: List<JsonElement> = when (data) {
+        is JsonArray -> data
+        is JsonObject -> entryListOf(data, "list", "items", "resourceList").ifEmpty { listOf(data) }
+        else -> emptyList()
+    }
+    return entries.mapNotNull { element ->
+        val obj = element as? JsonObject ?: return@mapNotNull null
+        val itemSe = obj.number("se") ?: obj.number("season") ?: 0
+        val itemEp = obj.number("ep") ?: obj.number("episode") ?: 0
+        if (se > 0 && itemSe > 0 && itemSe != se) return@mapNotNull null
+        if (ep > 0 && itemEp > 0 && itemEp != ep) return@mapNotNull null
+        val url = (obj.text("resourceLink") ?: obj.text("downloadUrl") ?: obj.text("url"))
+            ?.trim()
+            ?: return@mapNotNull null
+        if (!url.startsWith("http") || isPlaceholderMediaUrl(url)) return@mapNotNull null
+        PlayStream(
+            format = obj.text("format") ?: "MP4",
+            url = url,
+            resolutions = obj.text("resolution") ?: obj.text("resolutions") ?: "",
+            size = obj.text("size").orEmpty(),
+            duration = obj.text("duration")?.toDoubleOrNull()?.toInt() ?: 0,
+            codecName = obj.text("codecName").orEmpty(),
+            signCookie = obj.text("signCookie").orEmpty(),
+            id = obj.text("resourceId") ?: obj.text("id").orEmpty(),
+        )
+    }.distinctBy { it.url }
+}
+
+/** Entry list from a response object, tolerating arrays, single objects and maps. */
+private fun entryListOf(obj: JsonObject, vararg keys: String): List<JsonElement> {
+    for (key in keys) {
+        val value = obj[key] ?: continue
+        return when (value) {
+            is JsonArray -> value
+            is JsonObject -> value.values.filterIsInstance<JsonObject>().ifEmpty { listOf(value) }
+            else -> emptyList()
+        }
+    }
+    return emptyList()
+}
+
+/**
+ * Tiny LRU used for subtitle scans. [maxEntries] bounds memory; callers still
+ * need their own lock when shared between coroutines.
+ */
+class MovieBoxBoundedCache<K, V>(maxEntries: Int) {
+    private val max = maxEntries.coerceAtLeast(1)
+    private val entries = LinkedHashMap<K, V>()
+
+    val size: Int get() = entries.size
+
+    operator fun get(key: K): V? {
+        val value = entries.remove(key) ?: return null
+        entries[key] = value // re-insert: most recently used
+        return value
+    }
+
+    fun put(key: K, value: V) {
+        entries.remove(key)
+        entries[key] = value
+        while (entries.size > max) {
+            val oldest = entries.keys.firstOrNull() ?: break
+            entries.remove(oldest)
+        }
+    }
+
+    fun clear() = entries.clear()
+}
+
+/**
+ * Dub subjects worth scanning for subtitles, best first: subtitles/English/
+ * Indonesian dubs are the ones that usually carry caption tracks.
+ */
+fun selectDubTargets(
+    dubs: List<MovieBoxDub>,
+    activeSubjectId: String,
+    max: Int = 4,
+): List<MovieBoxDub> = dubs.asSequence()
+    .filter { it.subjectId.isNotBlank() && it.subjectId != activeSubjectId }
+    .distinctBy { it.subjectId }
+    .sortedByDescending { dub -> listOf("sub", "eng", "indo").count { dub.lanName.contains(it, true) } }
+    .take(max.coerceAtLeast(0))
+    .toList()

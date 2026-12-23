@@ -33,6 +33,22 @@ private class DesktopPlayerController : PlayerController {
     override fun setPreferredResolution(height: Int) {
         // Desktop preview has no real playback or adaptive stream.
     }
+
+    override var brightness: Float
+        get() = 1f
+        set(value) {
+            // Desktop preview has no screen brightness control.
+        }
+
+    override var volume: Float
+        get() = 1f
+        set(value) {
+            // Desktop preview has no media volume control.
+        }
+
+    override fun setBackgroundAudioEnabled(enabled: Boolean) {
+        // Desktop preview has no real playback to keep in the background.
+    }
 }
 
 @Composable

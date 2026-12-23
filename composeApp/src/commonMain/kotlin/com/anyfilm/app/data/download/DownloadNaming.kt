@@ -12,14 +12,45 @@ private val MEDIA_EXTENSIONS = setOf(
     "mp3", "m4a", "aac", "ogg", "oga", "wav", "flac",
 )
 
+// Longest title fragment; counts code points, not UTF-16 units.
+private const val MAX_TITLE_LENGTH = 60
+
+// Device names Windows refuses no matter the extension.
+private val RESERVED_NAMES: Set<String> =
+    setOf("con", "prn", "aux", "nul") + (1..9).map { "com$it" } + (1..9).map { "lpt$it" }
+
 /** Filesystem-safe title fragment. */
-internal fun sanitizeDownloadTitle(title: String): String =
-    title.replace(INVALID_NAME_CHARS, "_")
+internal fun sanitizeDownloadTitle(title: String): String {
+    val cleaned = title
+        .replace(INVALID_NAME_CHARS, "_")
         .replace(WHITESPACE, " ")
         .trim()
+        .trim('.', ' ')
+    val limited = cleaned
+        .takeCodePoints(MAX_TITLE_LENGTH)
         .trimEnd('.', ' ')
-        .take(60)
         .ifBlank { "film" }
+    return if (limited.lowercase() in RESERVED_NAMES) "_$limited" else limited
+}
+
+/**
+ * Truncates by code points so a surrogate pair (emoji, rare script) is never
+ * split into an invalid half.
+ */
+private fun String.takeCodePoints(max: Int): String {
+    if (length <= max) return this
+    var index = 0
+    var count = 0
+    while (index < length && count < max) {
+        val c = this[index]
+        val pair = c in '\uD800'..'\uDBFF' &&
+            index + 1 < length &&
+            this[index + 1] in '\uDC00'..'\uDFFF'
+        index += if (pair) 2 else 1
+        count += 1
+    }
+    return substring(0, index)
+}
 
 internal fun downloadExtension(url: String): String {
     val path = url.substringBefore('#').substringBefore('?')

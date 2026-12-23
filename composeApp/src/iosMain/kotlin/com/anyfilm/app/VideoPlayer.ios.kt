@@ -6,14 +6,21 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.UIKitViewController
 import com.anyfilm.app.data.SubtitleStyle
+import kotlin.math.abs
 import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.ObjCAction
 import kotlinx.cinterop.useContents
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+// AVFoundation splits many members into ObjC categories, which cinterop
+// exposes as extensions; the star import keeps both mappings in scope.
+import platform.AVFoundation.*
 import platform.AVFoundation.AVPlayer
 import platform.AVFoundation.AVPlayerItem
 import platform.AVFoundation.AVPlayerItemStatusFailed
@@ -35,6 +42,7 @@ import platform.AVFoundation.seekToTime
 import platform.AVFAudio.AVAudioSession
 import platform.AVFAudio.AVAudioSessionCategoryPlayback
 import platform.AVKit.AVPlayerViewController
+import platform.MediaPlayer.MPVolumeView
 import platform.CoreGraphics.CGRectMake
 import platform.CoreGraphics.CGSizeMake
 import platform.CoreMedia.CMTimeGetSeconds
@@ -43,13 +51,29 @@ import platform.Foundation.NSSelectorFromString
 import platform.Foundation.NSURL
 import platform.UIKit.NSTextAlignmentCenter
 import platform.UIKit.UIColor
+import platform.UIKit.UIControl
+import platform.UIKit.UIControlEventTouchUpInside
 import platform.UIKit.UIFont
+import platform.UIKit.UIGestureRecognizerStateBegan
+import platform.UIKit.UIGestureRecognizerStateCancelled
+import platform.UIKit.UIGestureRecognizerStateChanged
+import platform.UIKit.UIGestureRecognizerStateEnded
+import platform.UIKit.UIGestureRecognizerStateFailed
 import platform.UIKit.UILabel
+import platform.UIKit.UILongPressGestureRecognizer
+import platform.UIKit.UIPanGestureRecognizer
+import platform.UIKit.UIScreen
+import platform.UIKit.UISlider
 import platform.UIKit.UITapGestureRecognizer
 import platform.UIKit.UIView
 import platform.UIKit.UIViewAutoresizingFlexibleTopMargin
 import platform.UIKit.UIViewAutoresizingFlexibleWidth
 import platform.darwin.NSObject
+
+// Fast enough to follow playback; slow polling while paused keeps the main
+// thread quiet (the position only changes on seek then).
+private const val PLAYING_POLL_INTERVAL_MS = 250L
+private const val PAUSED_POLL_INTERVAL_MS = 1000L
 
 private fun mediaUrl(url: String): NSURL = when {
     url.startsWith("file://") -> NSURL.fileURLWithPath(url.removePrefix("file://"))
@@ -80,6 +104,12 @@ private class IosPlayerController(
     /** Outgoing item kept referenced until the swap finished, then released. */
     private var retiredItem: AVPlayerItem? = null
 
+    /**
+     * Offscreen MPVolumeView: its slider mirrors the system media volume and
+     * writing to it changes the volume, like the hardware buttons.
+     */
+    internal val volumeView: MPVolumeView = MPVolumeView()
+
     init {
         activateAudioSession()
         player = AVPlayer(createPlayerItem(initialUrl, initialHeaders))
@@ -105,6 +135,19 @@ private class IosPlayerController(
         retiredItem = null
     }
 
+    /**
+     * Hosts [volumeView] in the player view: its slider only exists and works
+     * once the view is part of the window hierarchy.
+     */
+    internal fun attachVolumeView(parent: UIView) {
+        if (volumeView.superview != null) return
+        volumeView.setFrame(CGRectMake(-2000.0, -2000.0, 1.0, 1.0))
+        parent.addSubview(volumeView)
+    }
+
+    private fun volumeSlider(): UISlider? =
+        volumeView.subviews.filterIsInstance<UISlider>().firstOrNull()
+
     private var desiredRate = 1f
 
     override fun play() {
@@ -129,6 +172,32 @@ private class IosPlayerController(
         applyPreferredResolution(player.currentItem)
     }
 
+    override val rate: Float get() = desiredRate
+
+    override var brightness: Float
+        get() = UIScreen.mainScreen.brightness.toFloat()
+        set(value) {
+            UIScreen.mainScreen.brightness = value.coerceIn(0f, 1f).toDouble()
+        }
+
+    override var volume: Float
+        get() = volumeSlider()?.value ?: 1f
+        set(value) {
+            val slider = volumeSlider() ?: return
+            val clamped = value.coerceIn(0f, 1f)
+            slider.value = clamped
+            // The slider only forwards the change to the system on a touch event.
+            slider.sendActionsForControlEvents(UIControlEventTouchUpInside)
+        }
+
+    override fun setBackgroundAudioEnabled(enabled: Boolean) {
+        player.audiovisualBackgroundPlaybackPolicy = if (enabled) {
+            AVPlayerAudiovisualBackgroundPlaybackPolicyContinuesPlaying
+        } else {
+            AVPlayerAudiovisualBackgroundPlaybackPolicyAutomatic
+        }
+    }
+
     /** Caps HLS variant selection; AVPlayer ignores this for progressive MP4. */
     private fun applyPreferredResolution(item: AVPlayerItem?) {
         val target = item ?: return
@@ -143,33 +212,39 @@ private class IosPlayerController(
 
 private fun syncState(controller: IosPlayerController) {
     val player = controller.player
+    val state = controller.state
     val seconds = CMTimeGetSeconds(player.currentTime())
     if (!seconds.isNaN() && seconds >= 0) {
-        controller.state.positionMs = (seconds * 1000).toLong()
+        val positionMs = (seconds * 1000).toLong()
+        if (state.positionMs != positionMs) state.positionMs = positionMs
     }
     val item = player.currentItem
     if (item != null) {
         val duration = CMTimeGetSeconds(item.duration)
         if (!duration.isNaN() && duration > 0) {
-            controller.state.durationMs = (duration * 1000).toLong()
+            val durationMs = (duration * 1000).toLong()
+            if (state.durationMs != durationMs) state.durationMs = durationMs
         }
-        controller.state.errorMessage = when (item.status) {
+        val errorMessage = when (item.status) {
             AVPlayerItemStatusFailed -> item.error?.localizedDescription ?: "Playback gagal"
             else -> null
         }
+        if (state.errorMessage != errorMessage) state.errorMessage = errorMessage
         val (videoWidth, videoHeight) = item.presentationSize.useContents { width to height }
-        controller.state.videoSize = if (videoWidth > 0.0 && videoHeight > 0.0) {
+        val videoSize = if (videoWidth > 0.0 && videoHeight > 0.0) {
             "${videoWidth.toInt()}×${videoHeight.toInt()}"
         } else if (item.status == AVPlayerItemStatusReadyToPlay) {
             "audio-only"
         } else {
             ""
         }
+        if (state.videoSize != videoSize) state.videoSize = videoSize
     } else {
-        controller.state.durationMs = 0L
-        controller.state.errorMessage = null
+        if (state.durationMs != 0L) state.durationMs = 0L
+        if (state.errorMessage != null) state.errorMessage = null
     }
-    controller.state.isPlaying = player.rate > 0f
+    val isPlaying = player.rate > 0f
+    if (state.isPlaying != isPlaying) state.isPlaying = isPlaying
 }
 
 /** Without a playback audio session AVPlayer can render video silently. */
@@ -199,23 +274,44 @@ actual fun rememberPlayerController(url: String, headers: Map<String, String>): 
         controller.setMedia(url, headers)
     }
 
-    // Poll playback state: fast while playing, slower while paused. Cancelled on dispose.
-    LaunchedEffect(controller) {
-        while (true) {
-            syncState(controller)
-            delay(if (controller.state.isPlaying) 250L else 500L)
-        }
-    }
-
+    // Poll playback state: fast while playing, slow while paused. The polling
+    // job is cancelled before the controller is released on dispose, so no
+    // state update can land after teardown.
+    val scope = rememberCoroutineScope()
     DisposableEffect(controller) {
-        onDispose { controller.release() }
+        val poll = scope.launch {
+            while (isActive) {
+                syncState(controller)
+                delay(
+                    if (controller.state.isPlaying) PLAYING_POLL_INTERVAL_MS
+                    else PAUSED_POLL_INTERVAL_MS,
+                )
+            }
+        }
+        onDispose {
+            poll.cancel()
+            controller.release()
+        }
     }
 
     return controller
 }
 
-/** UIKit target for the double-tap seek gesture (+/-10s, center toggles play). */
-private class DoubleTapTarget(private val controller: PlayerController) : NSObject() {
+/**
+ * UIKit target for the gestures installed on AVPlayerViewController's view:
+ * double-tap seek, vertical pan for brightness (left half) / volume (right
+ * half) and long-press for a temporary 2x speed. Compose never sees these
+ * touches because the interop view consumes them first.
+ */
+private class PlayerGestureTarget(private val controller: PlayerController) : NSObject() {
+    /** Vertical pan bookkeeping: 0 undecided, 1 active, 2 rejected for this touch. */
+    private var panMode = 0
+    private var panAdjustsBrightness = true
+    private var panStartValue = 0f
+
+    /** Rate to restore when the long-press boost ends, or null when inactive. */
+    private var rateBeforeBoost: Float? = null
+
     @ObjCAction
     fun onDoubleTap(recognizer: UITapGestureRecognizer) {
         if (!controller.state.gesturesEnabled) return
@@ -223,6 +319,7 @@ private class DoubleTapTarget(private val controller: PlayerController) : NSObje
         val x = recognizer.locationInView(view).useContents { this.x }
         val width = view.bounds.useContents { size.width }
         if (width <= 0.0) return
+        controller.state.hudProgress = null
         when {
             x < width / 3 -> {
                 controller.seekBy(-10_000)
@@ -236,6 +333,69 @@ private class DoubleTapTarget(private val controller: PlayerController) : NSObje
                 controller.toggle()
                 controller.state.gestureLabel = if (controller.state.isPlaying) "Pause" else "Play"
             }
+        }
+    }
+
+    @ObjCAction
+    fun onVerticalPan(recognizer: UIPanGestureRecognizer) {
+        if (!controller.state.gesturesEnabled) return
+        val view = recognizer.view ?: return
+        when (recognizer.state) {
+            UIGestureRecognizerStateBegan -> {
+                panMode = 0
+                val width = view.bounds.useContents { size.width }
+                val location = recognizer.locationInView(view)
+                panAdjustsBrightness = width > 0.0 && location.useContents { x } < width / 2.0
+                // Snapshot the starting value once; the whole drag is relative to it.
+                panStartValue = if (panAdjustsBrightness) controller.brightness else controller.volume
+                // Leave the transport controls alone (scrubber, buttons, ...).
+                if (view.hitTest(location, null) is UIControl) panMode = 2
+            }
+            UIGestureRecognizerStateChanged -> {
+                if (panMode == 2) return
+                val (dx, dy) = recognizer.translationInView(view).useContents { x to y }
+                if (panMode == 0) {
+                    if (abs(dx) < 10.0 && abs(dy) < 10.0) return
+                    // Only vertical drags adjust brightness/volume; horizontal ones are ignored.
+                    panMode = if (abs(dy) > abs(dx)) 1 else 2
+                    if (panMode == 2) return
+                }
+                val height = view.bounds.useContents { size.height }
+                if (height <= 0.0) return
+                val value = (panStartValue - (dy / (height * 0.75)).toFloat()).coerceIn(0f, 1f)
+                if (panAdjustsBrightness) controller.brightness = value else controller.volume = value
+                controller.state.hudProgress = value
+                controller.state.gestureLabel =
+                    (if (panAdjustsBrightness) "Brightness " else "Volume ") + "${(value * 100).toInt()}%"
+            }
+            UIGestureRecognizerStateEnded,
+            UIGestureRecognizerStateCancelled,
+            UIGestureRecognizerStateFailed -> panMode = 0
+            else -> Unit
+        }
+    }
+
+    @ObjCAction
+    fun onLongPress(recognizer: UILongPressGestureRecognizer) {
+        when (recognizer.state) {
+            UIGestureRecognizerStateBegan -> {
+                if (!controller.state.gesturesEnabled) return
+                if (rateBeforeBoost != null || !controller.state.isPlaying) return
+                rateBeforeBoost = controller.rate
+                controller.setRate(2f)
+                controller.state.hudProgress = null
+                controller.state.gestureLabel = "2x"
+            }
+            UIGestureRecognizerStateEnded,
+            UIGestureRecognizerStateCancelled,
+            UIGestureRecognizerStateFailed -> {
+                // Restore even if the player got locked while the press was active.
+                val previous = rateBeforeBoost ?: return
+                rateBeforeBoost = null
+                controller.setRate(previous)
+                controller.state.gestureLabel = null
+            }
+            else -> Unit
         }
     }
 }
@@ -330,7 +490,7 @@ actual fun VideoPlayer(
         }
     }
 
-    val gestureTarget = remember(controller) { controller?.let { DoubleTapTarget(it) } }
+    val gestureTarget = remember(controller) { controller?.let { PlayerGestureTarget(it) } }
     UIKitViewController(
         factory = {
             AVPlayerViewController().apply {
@@ -351,14 +511,33 @@ actual fun VideoPlayer(
                 }
 
                 if (gestureTarget != null) {
-                    val recognizer = UITapGestureRecognizer(
+                    val doubleTap = UITapGestureRecognizer(
                         target = gestureTarget,
                         action = NSSelectorFromString("onDoubleTap:"),
                     )
-                    recognizer.numberOfTapsRequired = 2uL
-                    recognizer.cancelsTouchesInView = false
-                    view.addGestureRecognizer(recognizer)
+                    doubleTap.numberOfTapsRequired = 2uL
+                    doubleTap.cancelsTouchesInView = false
+                    view.addGestureRecognizer(doubleTap)
+
+                    // Vertical swipe: left half is brightness, right half volume.
+                    val verticalPan = UIPanGestureRecognizer(
+                        target = gestureTarget,
+                        action = NSSelectorFromString("onVerticalPan:"),
+                    )
+                    verticalPan.cancelsTouchesInView = false
+                    view.addGestureRecognizer(verticalPan)
+
+                    // Long-press: temporary 2x speed while held.
+                    val longPress = UILongPressGestureRecognizer(
+                        target = gestureTarget,
+                        action = NSSelectorFromString("onLongPress:"),
+                    )
+                    longPress.minimumPressDuration = 0.4
+                    longPress.cancelsTouchesInView = false
+                    view.addGestureRecognizer(longPress)
                 }
+                // Hosted offscreen so its slider can drive the system volume.
+                iosController?.attachVolumeView(view)
             }
         },
         modifier = modifier,

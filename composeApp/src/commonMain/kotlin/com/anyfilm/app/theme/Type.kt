@@ -75,11 +75,19 @@ object EditorialType {
     )
 }
 
+// Every Material slot is mapped to an editorial style so no Roboto/400
+// baseline leaks in. Slots the editorial scale does not define reuse the
+// nearest editorial token instead of inventing new sizes.
 fun anyFilmTypography(): Typography = Typography(
+    displayLarge = EditorialType.headlineXl,
+    displayMedium = EditorialType.headlineLg,
+    displaySmall = EditorialType.headlineMd,
     headlineLarge = EditorialType.headlineXl,
     headlineMedium = EditorialType.headlineLg,
     headlineSmall = EditorialType.headlineMd,
     titleLarge = EditorialType.headlineSm,
+    titleMedium = EditorialType.body,
+    titleSmall = EditorialType.bodySm,
     bodyLarge = EditorialType.body,
     bodyMedium = EditorialType.bodySm,
     bodySmall = EditorialType.caption,

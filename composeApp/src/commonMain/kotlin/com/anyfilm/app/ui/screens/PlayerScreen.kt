@@ -11,15 +11,20 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -34,9 +39,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.anyfilm.app.AirPlayButton
+import com.anyfilm.app.PlayerPrefs
 import com.anyfilm.app.VideoPlayer
 import com.anyfilm.app.data.DubOption
 import com.anyfilm.app.data.PlaybackRequest
@@ -71,10 +78,14 @@ import com.anyfilm.app.rememberPlayerController
 import com.anyfilm.app.seekBy
 import com.anyfilm.app.theme.CanvasDark
 import com.anyfilm.app.theme.EditorialType
+import com.anyfilm.app.theme.Graphite
 import com.anyfilm.app.theme.HairlineDark
+import com.anyfilm.app.theme.Ink
 import com.anyfilm.app.theme.LiveRed
+import com.anyfilm.app.theme.PillShape
 import com.anyfilm.app.theme.Spacing
 import com.anyfilm.app.theme.TextHeadline
+import com.anyfilm.app.theme.TextPrimary
 import com.anyfilm.app.theme.TextSecondary
 import com.anyfilm.app.toggle
 import com.anyfilm.app.ui.components.ChoicePill
@@ -125,9 +136,12 @@ fun PlayerScreen(
     var hlsVariants by remember(request) { mutableStateOf<List<HlsVariant>>(emptyList()) }
     var preferredHeight by remember(request) { mutableStateOf(0) }
     var subtitleStyle by remember { mutableStateOf(SubtitleStyleStore.load()) }
-    var speed by remember(request) { mutableStateOf(1f) }
+    var speed by remember { mutableStateOf(PlayerPrefs.loadSpeed()) }
     var locked by remember(request) { mutableStateOf(false) }
+    var backgroundAudio by remember(request) { mutableStateOf(false) }
     var subtitleOffsetMs by remember(request) { mutableStateOf(0L) }
+    var showEpisodes by remember(request) { mutableStateOf(false) }
+    val episodeListState = rememberLazyListState()
     val cellular = remember { isCellularNetwork() }
     val scope = rememberCoroutineScope()
 
@@ -135,6 +149,8 @@ fun PlayerScreen(
     val ep = if (request.isSeries) currentEp else 0
     val nextEpisode = request.episodeNumbers.filter { it > currentEp }.minOrNull()
     val prevEpisode = request.episodeNumbers.filter { it < currentEp }.maxOrNull()
+    // Duration stays 0 until the item is ready: that is the buffering signal.
+    val buffering = controller.state.durationMs <= 0 && controller.state.errorMessage == null
 
     // Resolve streams and subtitle tracks for the active subject/resource.
     LaunchedEffect(activeSubjectId, currentSe, currentEp, reload) {
@@ -303,10 +319,23 @@ fun PlayerScreen(
         if (cues.isEmpty()) status = "Subtitle ${sub.label} tidak bisa dimuat"
     }
 
-    LaunchedEffect(controller.state.gestureLabel) {
+    LaunchedEffect(controller.state.gestureLabel, controller.state.hudProgress) {
         val label = controller.state.gestureLabel ?: return@LaunchedEffect
         delay(800)
-        if (controller.state.gestureLabel == label) controller.state.gestureLabel = null
+        if (controller.state.gestureLabel == label) {
+            controller.state.gestureLabel = null
+            controller.state.hudProgress = null
+        }
+    }
+
+    // Restore the last chosen speed once per controller (it survives stream switches).
+    LaunchedEffect(controller) { controller.setRate(speed) }
+
+    // Opening the episode list should land on the episode being played.
+    LaunchedEffect(showEpisodes) {
+        if (!showEpisodes) return@LaunchedEffect
+        val index = request.episodeNumbers.indexOf(currentEp)
+        if (index >= 0) episodeListState.scrollToItem(index)
     }
 
     // Switching quality (or resuming from history) needs a seek once the item exists.
@@ -360,6 +389,26 @@ fun PlayerScreen(
                 }.onFailure { loadError = it.message ?: "Gagal memuat episode" }
             }
         }
+    }
+
+    /** Playback failed: hop to the next resolved stream candidate (wraps around). */
+    fun tryNextStream() {
+        val index = streams.indexOfFirst { it.url == streamUrl }
+        val next = when {
+            streams.isEmpty() -> null
+            index < 0 -> streams.first()
+            else -> streams[(index + 1) % streams.size]
+        }
+        if (next == null || next.url == streamUrl) {
+            reload++
+            return
+        }
+        autoQuality = false
+        if (next.resolution > 0) controller.setPreferredResolution(next.resolution)
+        pendingSeekMs = controller.state.positionMs
+        streamUrl = next.url
+        streamCookie = next.signCookie.ifBlank { request.cookie }
+        status = "Mencoba stream ${next.label}…"
     }
 
     LaunchedEffect(currentEp) { autoNext = true }
@@ -421,16 +470,36 @@ fun PlayerScreen(
                 subtitleText = cues.cueAt(controller.state.positionMs - subtitleOffsetMs)?.text,
                 subtitleStyle = subtitleStyle,
             )
+            if (buffering) {
+                BufferingIndicator(Modifier.align(Alignment.Center))
+            }
             controller.state.gestureLabel?.let { label ->
-                Text(
-                    text = label,
-                    style = EditorialType.headlineSm,
-                    color = Color.White,
+                Column(
                     modifier = Modifier
                         .align(Alignment.Center)
                         .background(Color.Black.copy(alpha = 0.55f), CircleShape)
                         .padding(horizontal = Spacing.lg, vertical = Spacing.sm),
-                )
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(text = label, style = EditorialType.headlineSm, color = Color.White)
+                    controller.state.hudProgress?.let { progress ->
+                        Spacer(Modifier.height(Spacing.xxs))
+                        Box(
+                            Modifier
+                                .width(120.dp)
+                                .height(4.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.25f)),
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth(progress.coerceIn(0f, 1f))
+                                    .height(4.dp)
+                                    .background(Color.White),
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -472,17 +541,13 @@ fun PlayerScreen(
             when {
                 playbackError != null -> {
                     Spacer(Modifier.height(Spacing.xxs))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
-                    ) {
-                        Text(
-                            text = playbackError,
-                            style = EditorialType.caption,
-                            color = LiveRed,
-                            modifier = Modifier.weight(1f),
-                        )
+                    Text(playbackError, style = EditorialType.caption, color = LiveRed)
+                    Spacer(Modifier.height(Spacing.sm))
+                    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                         DarkPill("Coba lagi") { reload++ }
+                        if (streams.size > 1) {
+                            DarkPill("Coba stream lain") { tryNextStream() }
+                        }
                     }
                 }
                 status != null -> {
@@ -492,7 +557,7 @@ fun PlayerScreen(
                 else -> {
                     Spacer(Modifier.height(Spacing.xxs))
                     Text(
-                        text = "Double-tap kiri/kanan untuk −10s/+10s",
+                        text = "Double-tap kiri/kanan: −10s/+10s · geser kiri/kanan: brightness/volume · tahan: 2x",
                         style = EditorialType.caption,
                         color = TextSecondary,
                     )
@@ -505,20 +570,40 @@ fun PlayerScreen(
                 Spacer(Modifier.height(Spacing.md))
             }
 
+            // Row 1: transport controls with 44pt tap targets.
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                DarkPill("−10s") { controller.seekBy(-10_000) }
-                DarkPill(if (controller.state.isPlaying) "Pause" else "Play") { controller.toggle() }
-                DarkPill("+10s") { controller.seekBy(10_000) }
-                Spacer(Modifier.width(Spacing.xxs))
+                TransportButton("−10s") { controller.seekBy(-10_000) }
+                TransportButton(
+                    label = if (controller.state.isPlaying) "Pause" else "Play",
+                    emphasized = true,
+                ) { controller.toggle() }
+                TransportButton("+10s") { controller.seekBy(10_000) }
+            }
+            Spacer(Modifier.height(Spacing.xs))
+            // Row 2: timeline and output route.
+            val duration = controller.state.durationMs
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    text = "${formatTime(controller.state.positionMs)} / ${formatTime(controller.state.durationMs)}",
+                    text = "${formatTime(controller.state.positionMs)} / ${formatTime(duration)}",
                     style = EditorialType.caption,
                     color = TextSecondary,
                 )
-                Spacer(Modifier.weight(1f))
+                if (duration > 0) {
+                    Slider(
+                        value = (controller.state.positionMs.toFloat() / duration).coerceIn(0f, 1f),
+                        onValueChange = { fraction -> controller.seekTo((fraction * duration).toLong()) },
+                        modifier = Modifier.weight(1f).padding(horizontal = Spacing.sm),
+                    )
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
                 Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
                     AirPlayButton(Modifier.size(28.dp))
                 }
@@ -536,6 +621,12 @@ fun PlayerScreen(
                         controller.state.gesturesEnabled = false
                     }
                 }
+                item {
+                    ChoicePill("Background audio", selected = backgroundAudio) {
+                        backgroundAudio = !backgroundAudio
+                        controller.setBackgroundAudioEnabled(backgroundAudio)
+                    }
+                }
                 if (prevEpisode != null) {
                     item { DarkPill("‹ Prev") { goToEpisode(prevEpisode) } }
                 }
@@ -547,6 +638,27 @@ fun PlayerScreen(
                 }
                 if (inIntro && introEnd != null) {
                     item { DarkPill("Lewati intro") { controller.seekTo(introEnd * 1000L) } }
+                }
+                if (request.episodeNumbers.isNotEmpty()) {
+                    item {
+                        ChoicePill("Episode", selected = showEpisodes) { showEpisodes = !showEpisodes }
+                    }
+                }
+            }
+
+            if (showEpisodes && request.episodeNumbers.isNotEmpty()) {
+                Spacer(Modifier.height(Spacing.md))
+                SectionEyebrow("Daftar episode")
+                Spacer(Modifier.height(Spacing.xs))
+                LazyColumn(
+                    state = episodeListState,
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp),
+                ) {
+                    items(request.episodeNumbers) { number ->
+                        EpisodeRow(number = number, current = number == currentEp) {
+                            goToEpisode(number)
+                        }
+                    }
                 }
             }
 
@@ -561,17 +673,9 @@ fun PlayerScreen(
                     ) {
                         speed = value
                         controller.setRate(value)
+                        PlayerPrefs.saveSpeed(value)
                     }
                 }
-            }
-
-            val duration = controller.state.durationMs
-            if (duration > 0) {
-                Spacer(Modifier.height(Spacing.xs))
-                Slider(
-                    value = (controller.state.positionMs.toFloat() / duration).coerceIn(0f, 1f),
-                    onValueChange = { fraction -> controller.seekTo((fraction * duration).toLong()) },
-                )
             }
 
             if (streams.isNotEmpty()) {
@@ -753,6 +857,75 @@ fun PlayerScreen(
             }
         }
     }
+}
+
+/** Transport control with a 44pt tap target (Apple HIG minimum). */
+@Composable
+private fun TransportButton(
+    label: String,
+    emphasized: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .height(44.dp)
+            .widthIn(min = 64.dp)
+            .clip(PillShape)
+            .background(if (emphasized) TextPrimary else Graphite)
+            .clickable(onClick = onClick)
+            .padding(horizontal = Spacing.lg),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = EditorialType.button,
+            color = if (emphasized) Ink else TextPrimary,
+        )
+    }
+}
+
+/** Shown over the video while the item's duration is not known yet. */
+@Composable
+private fun BufferingIndicator(modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
+            .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+            .padding(horizontal = Spacing.md, vertical = Spacing.sm),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(14.dp),
+            color = Color.White,
+            strokeWidth = 2.dp,
+        )
+        Text("Buffering…", style = EditorialType.caption, color = Color.White)
+    }
+}
+
+/** One entry of the expandable episode playlist. */
+@Composable
+private fun EpisodeRow(number: Int, current: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = Spacing.sm, vertical = Spacing.md),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "Episode $number",
+            style = EditorialType.bodySm,
+            color = if (current) TextHeadline else TextPrimary,
+        )
+        Spacer(Modifier.weight(1f))
+        Text(
+            text = if (current) "Sedang diputar" else "Putar",
+            style = EditorialType.caption,
+            color = if (current) LiveRed else TextSecondary,
+        )
+    }
+    HorizontalDivider(color = HairlineDark)
 }
 
 private fun mergeDubOptions(current: List<DubOption>, extrasDubs: List<MovieBoxDub>): List<DubOption> {
