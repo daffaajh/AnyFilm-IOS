@@ -9,4 +9,6 @@ actual object Notifications {
     actual fun authorizationStatus(onResult: (String) -> Unit) {
         onResult("Tidak didukung di desktop")
     }
+
+    actual fun onApnsToken(hex: String) {}
 }

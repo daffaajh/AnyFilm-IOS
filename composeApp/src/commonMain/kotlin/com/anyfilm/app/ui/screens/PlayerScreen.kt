@@ -52,6 +52,7 @@ import com.anyfilm.app.data.SubtitleColor
 import com.anyfilm.app.data.SubtitleStyleStore
 import com.anyfilm.app.data.WatchEntry
 import com.anyfilm.app.data.WatchHistory
+import com.anyfilm.app.data.backend.SharedBackendClient
 import com.anyfilm.app.data.download.PlatformFiles
 import com.anyfilm.app.data.mediaHeaders
 import com.anyfilm.app.data.network.isCellularNetwork
@@ -92,6 +93,8 @@ import com.anyfilm.app.ui.components.ChoicePill
 import com.anyfilm.app.ui.components.DarkPill
 import com.anyfilm.app.ui.components.ErrorBlock
 import com.anyfilm.app.ui.components.SectionEyebrow
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -143,6 +146,12 @@ fun PlayerScreen(
     val episodeListState = rememberLazyListState()
     val cellular = remember { isCellularNetwork() }
     val scope = rememberCoroutineScope()
+    // Backend session: true once this screen owns the account's active stream.
+    var backendSessionActive by remember(request) { mutableStateOf(false) }
+    // 409 from start: another device is streaming, offer to move it here.
+    var busyDeviceName by remember(request) { mutableStateOf<String?>(null) }
+    var handoffBusy by remember(request) { mutableStateOf(false) }
+    var handoffError by remember(request) { mutableStateOf<String?>(null) }
 
     val se = if (request.isSeries) currentSe else 0
     val ep = if (request.isSeries) currentEp else 0
@@ -440,6 +449,97 @@ fun PlayerScreen(
         onDispose { saveProgress(controller.state.positionMs, controller.state.durationMs) }
     }
 
+    // Backend session (best effort): one stream per account. Failures are logged
+    // and never stop local playback.
+    LaunchedEffect(request) {
+        if (!SharedBackendClient.isLoggedIn) return@LaunchedEffect
+        val startPosition = if (pendingSeekMs > 0) pendingSeekMs else controller.state.positionMs
+        try {
+            SharedBackendClient.startPlayback(
+                title = request.title,
+                positionMs = startPosition,
+                durationMs = controller.state.durationMs,
+                posterUrl = request.posterUrl,
+            )
+            backendSessionActive = true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val message = e.message.orEmpty()
+            if (isDeviceBusyError(message)) {
+                busyDeviceName = activeDeviceName(message)
+                handoffError = null
+            }
+            logBackendFailure("start", e)
+        }
+    }
+
+    // Keep the backend session alive while the player stays open.
+    LaunchedEffect(request, backendSessionActive) {
+        if (!backendSessionActive) return@LaunchedEffect
+        while (true) {
+            delay(15_000)
+            try {
+                SharedBackendClient.heartbeat(controller.state.positionMs, controller.state.durationMs)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Session moved to another device: stop heartbeating and never
+                // stop that device's stream on dispose.
+                if (isSessionLostError(e.message.orEmpty())) backendSessionActive = false
+                logBackendFailure("heartbeat", e)
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            // Only release a session this screen owns: after a 409 the stream
+            // belongs to another device and must not be stopped from here.
+            if (!backendSessionActive) return@onDispose
+            // The composition scope is cancelled by now: fire and forget.
+            GlobalScope.launch {
+                try {
+                    SharedBackendClient.stopPlayback()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logBackendFailure("stop", e)
+                }
+            }
+        }
+    }
+
+    // 409 on start: move the account's running stream onto this device.
+    fun moveSessionHere() {
+        val targetDeviceId = SharedBackendClient.currentDevice?.id
+        if (targetDeviceId.isNullOrBlank()) {
+            handoffError = "Perangkat ini belum terdaftar di akun. Coba login ulang."
+            return
+        }
+        handoffBusy = true
+        handoffError = null
+        val position = if (pendingSeekMs > 0) pendingSeekMs else controller.state.positionMs
+        scope.launch {
+            try {
+                SharedBackendClient.handoffTo(
+                    targetDeviceId = targetDeviceId,
+                    title = request.title,
+                    positionMs = position,
+                )
+                busyDeviceName = null
+                backendSessionActive = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handoffError = friendlyHandoffError(e.message)
+                logBackendFailure("handoff", e)
+            } finally {
+                handoffBusy = false
+            }
+        }
+    }
+
     Column(
         modifier
             .fillMaxSize()
@@ -508,6 +608,35 @@ fun PlayerScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = Spacing.lg),
         ) {
+            busyDeviceName?.let { deviceName ->
+                Spacer(Modifier.height(Spacing.lg))
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(Graphite, RoundedCornerShape(Spacing.md))
+                        .padding(Spacing.md),
+                ) {
+                    Text(
+                        text = "Akun ini sedang menonton di $deviceName",
+                        style = EditorialType.bodySm,
+                        color = TextHeadline,
+                    )
+                    handoffError?.let { message ->
+                        Spacer(Modifier.height(Spacing.xs))
+                        Text(message, style = EditorialType.caption, color = LiveRed)
+                    }
+                    Spacer(Modifier.height(Spacing.sm))
+                    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                        DarkPill(if (handoffBusy) "Memindahkan…" else "Pindahkan ke perangkat ini") {
+                            if (!handoffBusy) moveSessionHere()
+                        }
+                        DarkPill("Batal") {
+                            busyDeviceName = null
+                            handoffError = null
+                        }
+                    }
+                }
+            }
             if (locked) {
                 Spacer(Modifier.height(Spacing.lg))
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -935,6 +1064,45 @@ private fun mergeDubOptions(current: List<DubOption>, extrasDubs: List<MovieBoxD
         }
     }
     return result
+}
+
+/** The backend's 409 ("another device is streaming") arrives as an exception message. */
+private fun isDeviceBusyError(message: String): Boolean =
+    message.contains("sedang menonton", ignoreCase = true) ||
+        message.contains("device_busy", ignoreCase = true) ||
+        message.contains("409")
+
+/** Heartbeat 409: this device no longer owns the account's session. */
+private fun isSessionLostError(message: String): Boolean =
+    message.contains("Tidak ada sesi aktif", ignoreCase = true) ||
+        message.contains("sedang menonton", ignoreCase = true) ||
+        message.contains("device_busy", ignoreCase = true)
+
+/** Pull the device name out of "Akun ini sedang menonton di <device>. ...". */
+private fun activeDeviceName(message: String): String {
+    val marker = "menonton di "
+    val index = message.indexOf(marker, ignoreCase = true)
+    if (index < 0) return "perangkat lain"
+    return message.substring(index + marker.length)
+        .substringBefore('.')
+        .substringBefore(", ")
+        .trim()
+        .ifBlank { "perangkat lain" }
+}
+
+/** Handoff needs the target device online over the WebSocket: say that in plain words. */
+private fun friendlyHandoffError(message: String?): String {
+    val raw = message.orEmpty()
+    return when {
+        raw.contains("online", ignoreCase = true) || raw.contains("websocket", ignoreCase = true) ->
+            "Perangkat tujuan harus online (terhubung lewat WebSocket) untuk menerima sesi."
+        raw.isNotBlank() -> raw
+        else -> "Gagal memindahkan sesi. Coba lagi."
+    }
+}
+
+private fun logBackendFailure(action: String, error: Throwable) {
+    println("AnyFilm backend $action gagal: ${error.message}")
 }
 
 private fun formatTime(ms: Long): String {

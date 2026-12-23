@@ -11,6 +11,23 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         return true
     }
 
+    // APNs registration succeeded: hand the device token (hex) to Kotlin, which
+    // stores it in AppStorage and registers it with the backend when logged in.
+    func application(
+        _ application: UIApplication,
+        didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
+    ) {
+        let hex = deviceToken.map { String(format: "%02x", $0) }.joined()
+        Notifications.shared.onApnsToken(hex: hex)
+    }
+
+    func application(
+        _ application: UIApplication,
+        didFailToRegisterForRemoteNotificationsWithError error: Error
+    ) {
+        NSLog("[AnyFilm] APNs registration failed: %@", error.localizedDescription)
+    }
+
     // Show download-complete banners even while the app is in the foreground.
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,

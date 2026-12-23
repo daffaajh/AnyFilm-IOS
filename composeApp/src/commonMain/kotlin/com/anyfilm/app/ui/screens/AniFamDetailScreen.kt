@@ -39,6 +39,7 @@ import com.anyfilm.app.data.PlaybackSubtitle
 import com.anyfilm.app.data.Provider
 import com.anyfilm.app.data.WatchEntry
 import com.anyfilm.app.data.WatchHistory
+import com.anyfilm.app.data.backend.SharedBackendClient
 import com.anyfilm.app.data.provider.AniFamEpisode
 import com.anyfilm.app.data.provider.AniFamInfo
 import com.anyfilm.app.data.provider.AniFamRelated
@@ -56,12 +57,15 @@ import com.anyfilm.app.theme.TextHeadline
 import com.anyfilm.app.theme.TextPrimary
 import com.anyfilm.app.theme.TextSecondary
 import com.anyfilm.app.ui.components.ChoicePill
+import com.anyfilm.app.ui.components.DarkPill
 import com.anyfilm.app.ui.components.ErrorBlock
+import com.anyfilm.app.ui.components.friendlyErrorMessage
 import com.anyfilm.app.ui.components.LoadingBlock
 import com.anyfilm.app.ui.components.NetworkImage
 import com.anyfilm.app.ui.components.PlayMark
 import com.anyfilm.app.ui.components.PosterCard
 import com.anyfilm.app.ui.components.SectionEyebrow
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -96,6 +100,9 @@ fun AniFamDetailScreen(
     var playError by remember(activeMovie.id) { mutableStateOf<String?>(null) }
     var selectedEpisode by remember(activeMovie.id) { mutableStateOf(1) }
     var busyEpisode by remember(activeMovie.id) { mutableStateOf<Int?>(null) }
+    var watchlistSaved by remember(activeMovie.id) { mutableStateOf(false) }
+    var watchlistBusy by remember(activeMovie.id) { mutableStateOf(false) }
+    var watchlistMessage by remember(activeMovie.id) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
@@ -145,6 +152,56 @@ fun AniFamDetailScreen(
             if (track == "sub" && detail.subCount == 0 && detail.dubCount > 0) selectTrack("dub")
         }.onFailure { error = it.message ?: "Network error" }
         loading = false
+    }
+
+    // Initial bookmark label for the title currently open (also when it changes via Related).
+    LaunchedEffect(activeMovie.id) {
+        if (!SharedBackendClient.isLoggedIn) return@LaunchedEffect
+        val targetId = activeMovie.id
+        try {
+            val (watchlist, _) = SharedBackendClient.getLibrary()
+            watchlistSaved = watchlist.any { it.id == targetId }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Keep the "Simpan" label; the toggle itself reports real errors.
+        }
+    }
+
+    fun toggleWatchlist() {
+        if (watchlistBusy) return
+        if (!SharedBackendClient.isLoggedIn) {
+            watchlistMessage = "Masuk dulu di Profile"
+            return
+        }
+        val target = activeMovie
+        scope.launch {
+            watchlistBusy = true
+            watchlistMessage = null
+            try {
+                val ok = if (watchlistSaved) {
+                    SharedBackendClient.removeWatchlist(target.id)
+                } else {
+                    SharedBackendClient.putWatchlist(
+                        id = target.id,
+                        title = target.title,
+                        posterUrl = target.posterUrl,
+                        provider = target.provider.name,
+                    )
+                }
+                if (ok) {
+                    watchlistSaved = !watchlistSaved
+                } else {
+                    watchlistMessage = "Server menolak perubahan watchlist."
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                watchlistMessage = friendlyErrorMessage(error.message ?: "")
+            } finally {
+                watchlistBusy = false
+            }
+        }
     }
 
     fun playEpisode(episode: AniFamEpisode) {
@@ -294,6 +351,34 @@ fun AniFamDetailScreen(
                                     ).joinToString(" · "),
                                     style = EditorialType.caption,
                                     color = TextSecondary,
+                                )
+                            }
+                        }
+                    }
+
+                    item {
+                        Spacer(Modifier.height(Spacing.md))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                        ) {
+                            DarkPill(
+                                text = when {
+                                    watchlistBusy -> "Memproses…"
+                                    watchlistSaved -> "Tersimpan"
+                                    else -> "Simpan"
+                                },
+                            ) { toggleWatchlist() }
+                            val watchlistNote = watchlistMessage
+                                ?: if (!SharedBackendClient.isLoggedIn) "Masuk dulu di Profile" else null
+                            watchlistNote?.let { note ->
+                                Text(
+                                    text = note,
+                                    style = EditorialType.caption,
+                                    color = TextSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }

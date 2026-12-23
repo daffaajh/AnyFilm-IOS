@@ -40,6 +40,7 @@ import com.anyfilm.app.data.Movie
 import com.anyfilm.app.data.MovieDetail
 import com.anyfilm.app.data.PlaybackRequest
 import com.anyfilm.app.data.Provider
+import com.anyfilm.app.data.backend.SharedBackendClient
 import com.anyfilm.app.data.download.DownloadJob
 import com.anyfilm.app.data.download.DownloadStatus
 import com.anyfilm.app.data.download.DownloadStore
@@ -66,6 +67,7 @@ import com.anyfilm.app.theme.TextSecondary
 import com.anyfilm.app.ui.components.ChoicePill
 import com.anyfilm.app.ui.components.DarkPill
 import com.anyfilm.app.ui.components.ErrorBlock
+import com.anyfilm.app.ui.components.friendlyErrorMessage
 import com.anyfilm.app.ui.components.LoadingBlock
 import com.anyfilm.app.ui.components.MiniPill
 import com.anyfilm.app.ui.components.NetworkImage
@@ -73,6 +75,7 @@ import com.anyfilm.app.ui.components.PosterCard
 import com.anyfilm.app.ui.components.SectionEyebrow
 import com.anyfilm.app.ui.formatBytes
 import com.anyfilm.app.ui.formatEta
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -121,7 +124,23 @@ fun DetailScreen(
     var downloadError by remember(movie.id) { mutableStateOf<String?>(null) }
     var downloadSeasons by remember(movie.id) { mutableStateOf<List<MovieBoxSeason>>(emptyList()) }
     var freeSpaceBytes by remember(movie.id) { mutableStateOf(-1L) }
+    var watchlistSaved by remember(movie.id) { mutableStateOf(false) }
+    var watchlistBusy by remember(movie.id) { mutableStateOf(false) }
+    var watchlistMessage by remember(movie.id) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+
+    // Initial bookmark label: is this title already in the account's watchlist?
+    LaunchedEffect(movie.id) {
+        if (!SharedBackendClient.isLoggedIn) return@LaunchedEffect
+        try {
+            val (watchlist, _) = SharedBackendClient.getLibrary()
+            watchlistSaved = watchlist.any { it.id == movie.id }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Keep the "Simpan" label; the toggle itself reports real errors.
+        }
+    }
 
     LaunchedEffect(movie.id, activeSubjectId, reload) {
         loading = true
@@ -360,6 +379,43 @@ fun DetailScreen(
         }
     }
 
+    fun toggleWatchlist() {
+        if (watchlistBusy) return
+        if (!SharedBackendClient.isLoggedIn) {
+            watchlistMessage = "Masuk dulu di Profile"
+            return
+        }
+        val title = detail?.movie?.title ?: movie.title
+        val poster = detail?.movie?.posterUrl ?: movie.posterUrl
+        scope.launch {
+            watchlistBusy = true
+            watchlistMessage = null
+            try {
+                val ok = if (watchlistSaved) {
+                    SharedBackendClient.removeWatchlist(movie.id)
+                } else {
+                    SharedBackendClient.putWatchlist(
+                        id = movie.id,
+                        title = title,
+                        posterUrl = poster,
+                        provider = movie.provider.name,
+                    )
+                }
+                if (ok) {
+                    watchlistSaved = !watchlistSaved
+                } else {
+                    watchlistMessage = "Server menolak perubahan watchlist."
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                watchlistMessage = friendlyErrorMessage(error.message ?: "")
+            } finally {
+                watchlistBusy = false
+            }
+        }
+    }
+
     Column(
         modifier
             .fillMaxSize()
@@ -450,6 +506,30 @@ fun DetailScreen(
                                 showDownloadSheet = true
                                 loadDownloadOptions(downloadSeason, downloadEpisode, downloadSubjectId, downloadResourceId)
                             }
+                        }
+                    }
+                    Spacer(Modifier.height(Spacing.md))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    ) {
+                        DarkPill(
+                            text = when {
+                                watchlistBusy -> "Memproses…"
+                                watchlistSaved -> "Tersimpan"
+                                else -> "Simpan"
+                            },
+                        ) { toggleWatchlist() }
+                        val watchlistNote = watchlistMessage
+                            ?: if (!SharedBackendClient.isLoggedIn) "Masuk dulu di Profile" else null
+                        watchlistNote?.let { note ->
+                            Text(
+                                text = note,
+                                style = EditorialType.caption,
+                                color = TextSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                     currentJob?.let { job ->

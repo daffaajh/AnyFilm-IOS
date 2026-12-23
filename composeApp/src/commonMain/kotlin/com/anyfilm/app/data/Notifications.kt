@@ -11,4 +11,10 @@ expect object Notifications {
      * callback is delivered on the main queue so it can drive Compose state.
      */
     fun authorizationStatus(onResult: (String) -> Unit)
+
+    /**
+     * Receives the APNs device token as hex. iOS persists it and registers it
+     * with the backend when signed in; other platforms ignore it.
+     */
+    fun onApnsToken(hex: String)
 }

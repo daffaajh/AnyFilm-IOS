@@ -2,6 +2,7 @@ package com.anyfilm.app.data
 
 import androidx.compose.runtime.mutableStateListOf
 import com.anyfilm.app.data.download.PlatformFiles
+import com.anyfilm.app.util.md5Hex
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -56,7 +57,14 @@ object WatchHistory {
 
     private var loaded = false
 
-    fun keyOf(mediaId: String, se: Int, ep: Int): String = "$mediaId:$se:$ep"
+    /**
+     * Stable history key. Long media ids (signed stream URLs) are hashed so the
+     * key stays under the backend's 300-character limit.
+     */
+    fun keyOf(mediaId: String, se: Int, ep: Int): String {
+        val safeId = if (mediaId.length > 180) "h:" + md5Hex(mediaId) else mediaId
+        return "$safeId:$se:$ep"
+    }
 
     fun load() {
         if (loaded) return
@@ -74,14 +82,46 @@ object WatchHistory {
     /** Upserts a position; finished titles (>=95%) are dropped instead of resumed. */
     fun save(entry: WatchEntry) {
         entries.removeAll { it.key == entry.key }
-        val finished = entry.durationMs > 0 && entry.positionMs >= entry.durationMs * 95 / 100
-        if (!finished && entry.positionMs >= MIN_SAVED_POSITION_MS) {
+        if (isResumable(entry)) {
             entries.add(
                 0,
                 entry.copy(updatedAt = Clock.System.now().toEpochMilliseconds()),
             )
         }
         while (entries.size > MAX_ENTRIES) entries.removeAt(entries.lastIndex)
+        persist()
+    }
+
+    /**
+     * Merges entries pulled from the account backend (see `SyncService`).
+     *
+     * A local entry always wins when it is newer or equally recent, so a pull never
+     * overwrites fresher local progress. Remote entries follow the same rules as
+     * [save]: finished titles and positions below the resume threshold are dropped
+     * (removing a matching local entry) instead of being resumed.
+     */
+    fun mergeRemote(remote: List<WatchEntry>) {
+        if (remote.isEmpty()) return
+        load()
+        val merged = entries.toMutableList()
+        var changed = false
+        for (item in remote) {
+            val index = merged.indexOfFirst { it.key == item.key }
+            val local = merged.getOrNull(index)
+            if (local != null && local.updatedAt >= item.updatedAt) continue
+            val resumable = isResumable(item)
+            if (index >= 0) {
+                if (resumable) merged[index] = item else merged.removeAt(index)
+                changed = true
+            } else if (resumable) {
+                merged.add(item)
+                changed = true
+            }
+        }
+        if (!changed) return
+        val sorted = merged.sortedByDescending { it.updatedAt }.take(MAX_ENTRIES)
+        entries.clear()
+        entries.addAll(sorted)
         persist()
     }
 
@@ -93,6 +133,12 @@ object WatchHistory {
     fun clear() {
         entries.clear()
         persist()
+    }
+
+    /** Finished titles (>=95%) and barely started ones are not worth resuming. */
+    private fun isResumable(entry: WatchEntry): Boolean {
+        val finished = entry.durationMs > 0 && entry.positionMs >= entry.durationMs * 95 / 100
+        return !finished && entry.positionMs >= MIN_SAVED_POSITION_MS
     }
 
     private fun persist() {
