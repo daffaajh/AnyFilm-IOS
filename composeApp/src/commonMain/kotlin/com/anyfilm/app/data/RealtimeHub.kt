@@ -52,7 +52,7 @@ data class RealtimeEvent(
     val isSeries: Boolean? = null,
     val session: HandoffSession? = null,
 ) {
-    enum class Type { Ready, NewFilm, Handoff, HandoffSent, Presence, Unknown }
+    enum class Type { Ready, NewFilm, Handoff, HandoffSent, Presence, SessionRevoked, Unknown }
 }
 
 /**
@@ -182,6 +182,12 @@ object RealtimeHub {
      */
     private fun publish(event: RealtimeEvent) {
         lastEvent = event
+        // The account logged this device out elsewhere: drop the local session
+        // so the UI falls back to the login form instead of retrying forever.
+        if (event.type == RealtimeEvent.Type.SessionRevoked) {
+            SharedBackendClient.logout()
+            return
+        }
         if (event.type != RealtimeEvent.Type.NewFilm &&
             event.type != RealtimeEvent.Type.Handoff
         ) {
@@ -229,6 +235,7 @@ object RealtimeHub {
             "new-film", "newfilm" -> RealtimeEvent.Type.NewFilm
             "handoff" -> RealtimeEvent.Type.Handoff
             "handoff-sent", "handoffsent" -> RealtimeEvent.Type.HandoffSent
+            "session-revoked", "sessionrevoked" -> RealtimeEvent.Type.SessionRevoked
             "presence" -> RealtimeEvent.Type.Presence
             else -> RealtimeEvent.Type.Unknown
         }

@@ -219,6 +219,20 @@ class BackendClient {
         return renamed
     }
 
+    /**
+     * Logs out one device of the account: the server revokes that device's
+     * refresh tokens, closes its realtime socket and forgets the device.
+     * Logging out the current device also clears this app's session.
+     */
+    suspend fun logoutDevice(deviceId: String) {
+        val response = call(HttpMethod.Delete, "/v1/devices/${deviceId.encodeURLPathPart()}")
+        discard(response)
+        if (deviceId == device?.id) {
+            clearDevice()
+            logout()
+        }
+    }
+
     suspend fun registerPushToken(token: String) {
         val deviceId = requireDeviceId()
         call(

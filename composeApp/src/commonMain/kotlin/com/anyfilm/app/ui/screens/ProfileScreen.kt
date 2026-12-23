@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import com.anyfilm.app.data.AppStorage
 import com.anyfilm.app.data.Notifications
 import com.anyfilm.app.data.Provider
+import com.anyfilm.app.data.RealtimeEvent
 import com.anyfilm.app.data.RealtimeHub
 import com.anyfilm.app.data.SyncService
 import com.anyfilm.app.data.WatchHistory
@@ -521,9 +522,21 @@ private fun AccountSection() {
     var backendOnline by remember {
         mutableStateOf(SharedBackendClient.isLoggedIn && RealtimeHub.lastEvent != null)
     }
-    // Any realtime event proves the socket is alive, so it refreshes the status.
+    // Reads the latest realtime event: a `session-revoked` means another device
+    // logged this one out, so the account state is re-synced to the login form.
     LaunchedEffect(RealtimeHub.lastEvent) {
-        if (RealtimeHub.lastEvent != null && SharedBackendClient.isLoggedIn) backendOnline = true
+        val event = RealtimeHub.lastEvent ?: return@LaunchedEffect
+        if (event.type == RealtimeEvent.Type.SessionRevoked) {
+            loggedIn = SharedBackendClient.isLoggedIn
+            accountEmail = SharedBackendClient.currentUser?.email.orEmpty()
+            currentDeviceId = SharedBackendClient.currentDevice?.id
+            deviceName = SharedBackendClient.currentDevice?.name.orEmpty()
+            devices = emptyList()
+            devicesError = null
+            backendOnline = false
+        } else if (SharedBackendClient.isLoggedIn) {
+            backendOnline = true
+        }
     }
 
     fun syncAccountState() {
@@ -815,7 +828,11 @@ private fun AccountSection() {
             }
             others.forEach { device ->
                 Spacer(Modifier.height(Spacing.sm))
-                AccountDeviceRow(device)
+                AccountDeviceRow(device) {
+                    if (!accountBusy) {
+                        runAccountAction { SharedBackendClient.logoutDevice(device.id) }
+                    }
+                }
             }
         }
         HorizontalDivider(color = HairlineDark)
@@ -1025,9 +1042,9 @@ private fun BackendStatusRow(online: Boolean) {
     }
 }
 
-/** Name + online/offline presence for one other device on the account. */
+/** Name + online/offline presence for one other device, with a logout action. */
 @Composable
-private fun AccountDeviceRow(device: AccountDevice) {
+private fun AccountDeviceRow(device: AccountDevice, onLogout: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = Spacing.xs),
         verticalAlignment = Alignment.CenterVertically,
@@ -1051,6 +1068,15 @@ private fun AccountDeviceRow(device: AccountDevice) {
             text = if (device.online) "Online" else "Offline",
             style = EditorialType.caption,
             color = if (device.online) Success else TextSecondary,
+        )
+        Spacer(Modifier.width(Spacing.md))
+        Text(
+            text = "Keluar",
+            style = EditorialType.button,
+            color = LiveRed,
+            modifier = Modifier
+                .clickable(onClick = onLogout)
+                .padding(horizontal = Spacing.xs, vertical = Spacing.xxs),
         )
     }
 }
