@@ -84,6 +84,17 @@ jobs:
           if [ -f "$APP/AppIcon60x60@2x.png" ]; then echo "app icon: OK"; else echo "app icon: MISSING"; exit 1; fi
           unzip -l build/AnyFilm-unsigned.ipa | head -30
 
+      - name: Free disk space before upload
+        run: |
+          df -h
+          du -sh build/* 2>/dev/null || true
+          # The IPA is packaged and verified above; the intermediate products
+          # (Xcode DerivedData, archive, unzipped Payload) can exceed the free
+          # space left on the runner and make the artifact upload fail with
+          # "No space left on device".
+          rm -rf build/DerivedData build/AnyFilm.xcarchive build/Payload
+          df -h
+
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
