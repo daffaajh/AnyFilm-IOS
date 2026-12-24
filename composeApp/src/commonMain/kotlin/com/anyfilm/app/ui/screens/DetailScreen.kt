@@ -50,13 +50,11 @@ import com.anyfilm.app.data.provider.MovieBoxDetailExtras
 import com.anyfilm.app.data.provider.MovieBoxSeason
 import com.anyfilm.app.data.provider.MovieBoxSubtitle
 import com.anyfilm.app.data.provider.PlayStream
-import com.anyfilm.app.data.provider.MovieBoxWebClient
 import com.anyfilm.app.data.provider.ResourceItem
 import com.anyfilm.app.data.provider.SharedMovieBoxClient
-import com.anyfilm.app.data.provider.SharedMovieBoxWebClient
 import com.anyfilm.app.data.provider.parseDetailExtras
 import com.anyfilm.app.data.provider.parseSeasons
-import com.anyfilm.app.data.provider.playableStreams
+import com.anyfilm.app.data.provider.resolveMovieBoxPlayback
 import com.anyfilm.app.theme.CanvasDark
 import com.anyfilm.app.theme.EditorialType
 import com.anyfilm.app.theme.HairlineDark
@@ -162,18 +160,18 @@ fun DetailScreen(
                 val rid = activeResourceId ?: ex.resourceId
                 val tv = ex.isTvShow || ex.seNum > 0
                 val playStreams = if (rid != null) {
-                    client.playStreams(
-                        activeSubjectId,
-                        rid,
+                    resolveMovieBoxPlayback(
+                        client = client,
+                        subjectId = activeSubjectId,
+                        resourceId = rid,
+                        title = movie.title,
                         se = if (tv) 1 else 0,
                         ep = if (tv) 1 else 0,
-                    )
+                        detailUrl = ex.detailUrl,
+                    ).streams
                 } else {
                     emptyList()
                 }
-                val mirror = if (playStreams.isEmpty() && rid != null) {
-                    client.resourceMirrors(activeSubjectId).firstOrNull()
-                } else null
 
                 if (rid != null && tv) {
                     val parsed = runCatching { parseSeasons(client.seasonInfo(activeSubjectId)) }
@@ -189,7 +187,7 @@ fun DetailScreen(
                     seasons = emptyList()
                 }
 
-                playError = if (playStreams.isEmpty() && mirror == null) {
+                playError = if (playStreams.isEmpty()) {
                     "Tidak ada stream untuk pilihan ini. Coba server atau audio lain."
                 } else {
                     null
@@ -197,7 +195,7 @@ fun DetailScreen(
                 MovieDetail(
                     movie = movie,
                     description = ex.description,
-                    streamUrl = playStreams.firstOrNull()?.url ?: mirror?.playUrl,
+                    streamUrl = playStreams.firstOrNull()?.url,
                     sizeHint = playStreams.firstOrNull()?.resolutions,
                 )
             }.onSuccess { detail = it }.onFailure { error = it.message ?: "Network error" }
@@ -266,59 +264,23 @@ fun DetailScreen(
             return ResolvedMedia(url, "", emptyList(), null)
         }
         val rid = resourceId ?: return null
-        val client = SharedMovieBoxClient
-        val mobile = client.playStreams(
-            subjectId,
-            rid,
+        val resolved = resolveMovieBoxPlayback(
+            client = SharedMovieBoxClient,
+            subjectId = subjectId,
+            resourceId = rid,
+            title = movie.title,
             se = if (isSeries) se else 0,
             ep = if (isSeries) ep else 0,
-        ).playableStreams()
-
-        // The mobile API often only has HEVC/DASH; the web contract usually has H.264.
-        val web = if (mobile.none { it.isH264 }) {
-            runCatching {
-                SharedMovieBoxWebClient.resolvePlay(
-                    subjectId = subjectId,
-                    title = movie.title,
-                    detailUrl = extras?.detailUrl,
-                    se = if (isSeries) se else 0,
-                    ep = if (isSeries) ep else 0,
-                )
-            }.getOrNull()
-        } else {
-            null
-        }
-        val webStreams = web?.streams?.map { webStream ->
-            PlayStream(
-                format = "MP4",
-                url = webStream.url,
-                resolutions = webStream.resolution.toString(),
-                size = webStream.size,
-                id = webStream.id,
-                codecName = webStream.codecName,
-                signCookie = MovieBoxWebClient.WEB_MEDIA_COOKIE,
-            )
-        } ?: emptyList()
-
-        // Movies have no seasons: resource/v2 must not receive se/ep filters.
-        val mirror = if (mobile.isEmpty() && webStreams.isEmpty()) {
-            client.resourceMirrors(
-                subjectId,
-                se = if (isSeries) se else 0,
-                ep = if (isSeries) ep else 0,
-            ).firstOrNull()
-        } else {
-            null
-        }
-        val mirrorStreams = listOfNotNull(
-            mirror?.let { PlayStream(format = "MP4", url = it.playUrl, signCookie = it.signCookie) },
+            detailUrl = extras?.detailUrl,
         )
-
-        val ordered = (
-            mobile.filter { it.isH264 } + webStreams + mobile.filterNot { it.isH264 } + mirrorStreams
-            ).distinctBy { it.url }
-        val stream = ordered.firstOrNull() ?: return null
-        return ResolvedMedia(stream.url, stream.signCookie, ordered, mirror)
+        val stream = resolved.streams.firstOrNull() ?: return null
+        return ResolvedMedia(
+            url = stream.url,
+            cookie = stream.signCookie,
+            streams = resolved.streams,
+            mirror = null,
+            subtitleStreamIds = resolved.subtitleStreamIds,
+        )
     }
 
     /** (Re)loads the download sheet for an exact season/episode/audio choice. */
@@ -346,12 +308,14 @@ fun DetailScreen(
             downloadIndex = 0
             downloadSubtitles = if (rid != null) {
                 runCatching {
+                    val streamIds = media?.subtitleStreamIds.orEmpty()
                     SharedMovieBoxClient.subtitleTracks(
                         subjectId = subjectId,
                         resourceId = rid,
                         se = if (isSeries) se else 0,
                         ep = if (isSeries) ep else 0,
-                        streamId = media?.streams?.firstOrNull()?.streamKey,
+                        streamId = streamIds.firstOrNull() ?: media?.streams?.firstOrNull()?.streamKey,
+                        extraStreamIds = streamIds.drop(1),
                     )
                 }.getOrDefault(emptyList())
             } else {
@@ -757,7 +721,7 @@ fun DetailScreen(
                                             downloadJob = DownloadStore.start(
                                                 title = title,
                                                 url = target.url,
-                                                headers = mediaHeaders(target.cookie),
+                                                headers = mediaHeaders(target.cookie, target.url),
                                                 key = "$downloadSubjectId-S${downloadSeason}E$downloadEpisode",
                                                 subtitleUrl = downloadSubtitle?.url,
                                                 preferredHeight = target.preferredHeight,
@@ -920,6 +884,7 @@ private data class ResolvedMedia(
     val cookie: String,
     val streams: List<PlayStream>,
     val mirror: ResourceItem?,
+    val subtitleStreamIds: List<String> = emptyList(),
 )
 
 private data class DownloadOption(

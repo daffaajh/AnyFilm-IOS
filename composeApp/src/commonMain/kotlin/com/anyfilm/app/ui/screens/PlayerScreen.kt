@@ -65,7 +65,6 @@ import com.anyfilm.app.data.provider.HlsVariant
 import com.anyfilm.app.data.provider.MovieBoxDetailExtras
 import com.anyfilm.app.data.provider.SharedAniFamClient
 import com.anyfilm.app.data.provider.MovieBoxDub
-import com.anyfilm.app.data.provider.MovieBoxWebClient
 import com.anyfilm.app.data.provider.MovieBoxSubtitle
 import com.anyfilm.app.data.provider.PlayStream
 import com.anyfilm.app.data.provider.SharedMovieBoxClient
@@ -77,6 +76,7 @@ import com.anyfilm.app.data.provider.parseHlsVariants
 import com.anyfilm.app.data.provider.parsePlayInfo
 import com.anyfilm.app.data.provider.parsePlaySubtitles
 import com.anyfilm.app.data.provider.playableStreams
+import com.anyfilm.app.data.provider.resolveMovieBoxPlayback
 import com.anyfilm.app.data.subtitle.SubtitleCue
 import com.anyfilm.app.data.subtitle.cueAt
 import com.anyfilm.app.data.subtitle.parseSubtitleCues
@@ -117,9 +117,10 @@ fun PlayerScreen(
 ) {
     var streamUrl by remember(request) { mutableStateOf(request.streamUrl) }
     var streamCookie by remember(request) { mutableStateOf(request.cookie) }
-    val streamHeaders = remember(streamCookie) { mediaHeaders(streamCookie) }
+    val streamHeaders = remember(streamCookie, streamUrl) { mediaHeaders(streamCookie, streamUrl) }
     val controller = rememberPlayerController(streamUrl, streamHeaders)
     var streams by remember(request) { mutableStateOf<List<PlayStream>>(emptyList()) }
+    var subtitleStreamIds by remember(request) { mutableStateOf<List<String>>(emptyList()) }
     var subtitles by remember(request) { mutableStateOf<List<MovieBoxSubtitle>>(emptyList()) }
     var selectedSubtitle by remember(request) { mutableStateOf<MovieBoxSubtitle?>(null) }
     val localSubtitleCues = remember(request) {
@@ -204,50 +205,22 @@ fun PlayerScreen(
             }
             if (rid == null) {
                 loadError = "Resource tidak ditemukan untuk judul ini."
+                status = null
                 return@runCatching
             }
-            val raw = client.playInfo(subjectId, rid, se = se, ep = ep)
-            val info = parsePlayInfo(raw)
-            val mobile = (info?.let { it.streams.ifEmpty { it.streamList } } ?: emptyList()).playableStreams()
-
-            // Mobile often only has HEVC/DASH: ask the web contract for H.264 too.
-            val web = if (mobile.none { it.isH264 }) {
-                runCatching {
-                    SharedMovieBoxWebClient.resolvePlay(
-                        subjectId = subjectId,
-                        title = request.title,
-                        se = se,
-                        ep = ep,
-                    )
-                }.getOrNull()
-            } else {
-                null
-            }
-            val webStreams = web?.streams?.map { webStream ->
-                PlayStream(
-                    format = "MP4",
-                    url = webStream.url,
-                    resolutions = webStream.resolution.toString(),
-                    size = webStream.size,
-                    id = webStream.id,
-                    codecName = webStream.codecName,
-                    signCookie = MovieBoxWebClient.WEB_MEDIA_COOKIE,
-                )
-            }.orEmpty()
-
-            val mirror = if (mobile.isEmpty() && webStreams.isEmpty()) {
-                client.resourceMirrors(subjectId, se = se, ep = ep).firstOrNull()
-            } else {
-                null
-            }
-            val mirrorStreams = listOfNotNull(
-                mirror?.let { PlayStream(format = "MP4", url = it.playUrl, signCookie = it.signCookie) },
+            // Mobile → TV BFF → web → resource mirrors, invariant regardless of
+            // which contract finally yields a playable H.264 MP4.
+            val resolved = resolveMovieBoxPlayback(
+                client = client,
+                subjectId = subjectId,
+                resourceId = rid,
+                title = request.title,
+                se = se,
+                ep = ep,
             )
-
-            val ordered = (
-                mobile.filter { it.isH264 } + webStreams + mobile.filterNot { it.isH264 } + mirrorStreams
-                ).distinctBy { it.url }
+            val ordered = resolved.streams
             streams = ordered
+            subtitleStreamIds = resolved.subtitleStreamIds
             val auto = ordered.autoStream(cellular)
             // Keep the URL already playing when it is one of the resolved streams.
             val chosen = when {
@@ -261,7 +234,10 @@ fun PlayerScreen(
                 controller.setPreferredResolution(if (autoQuality) (if (cellular) 480 else 720) else chosen.resolution)
                 if (chosen.isAdaptive) {
                     val playlist = runCatching {
-                        client.fetchText(chosen.url, mediaHeaders(chosen.signCookie.ifBlank { request.cookie }))
+                        client.fetchText(
+                            chosen.url,
+                            mediaHeaders(chosen.signCookie.ifBlank { request.cookie }, chosen.url),
+                        )
                     }.getOrNull()
                     hlsVariants = playlist?.let { parseHlsVariants(it, chosen.url) } ?: emptyList()
                 } else {
@@ -269,14 +245,18 @@ fun PlayerScreen(
                 }
             }
             val seeded = request.initialSubtitles.map { MovieBoxSubtitle(lanName = it.label, url = it.url) }
+            // Captions hang off the mobile play-info streamId (even though that
+            // stream is DASH) and/or the TV resourceId, not the chosen mirror key.
+            val subtitleIds = resolved.subtitleStreamIds
             var merged = dedupeSubtitles(
                 seeded + client.subtitleTracks(
                     subjectId = subjectId,
                     resourceId = rid,
-                    streamId = chosen?.streamKey,
-                    playInfoRaw = raw,
+                    streamId = subtitleIds.firstOrNull() ?: chosen?.streamKey,
+                    playInfoRaw = resolved.mobilePlayInfoRaw.takeIf { it.isNotBlank() },
                     se = se,
                     ep = ep,
+                    extraStreamIds = subtitleIds.drop(1),
                 ) + (ex?.subtitles ?: emptyList()),
             )
             subtitles = merged
@@ -348,7 +328,7 @@ fun PlayerScreen(
         val sub = selectedSubtitle ?: return@LaunchedEffect
         cues = emptyList()
         val raw = runCatching {
-            SharedMovieBoxClient.fetchText(sub.url, mediaHeaders(streamCookie))
+            SharedMovieBoxClient.fetchText(sub.url, mediaHeaders(streamCookie, sub.url))
         }.getOrNull()
         cues = raw?.let { parseSubtitleCues(it) } ?: emptyList()
         if (cues.isEmpty()) status = "Subtitle ${sub.label} tidak bisa dimuat"
@@ -979,7 +959,10 @@ fun PlayerScreen(
                                     if (subjectId != null) {
                                         val extra = runCatching {
                                             SharedMovieBoxClient.subtitleTracks(
-                                                subjectId, activeResourceId, streamId = stream.streamKey,
+                                                subjectId = subjectId,
+                                                resourceId = activeResourceId,
+                                                streamId = subtitleStreamIds.firstOrNull() ?: stream.streamKey,
+                                                extraStreamIds = subtitleStreamIds.drop(1),
                                             )
                                         }.getOrDefault(emptyList())
                                         subtitles = dedupeSubtitles(subtitles + extra)

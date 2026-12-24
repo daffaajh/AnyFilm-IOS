@@ -52,6 +52,7 @@ class MovieBoxClient(private val region: String = DEFAULT_REGION) {
         const val RESOURCE_POSITION_ENDPOINT = "/wefeed-mobile-bff/subject-api/resource-position/v2"
         const val EXT_CAPTIONS_ENDPOINT = "/wefeed-mobile-bff/subject-api/get-ext-captions"
         const val STREAM_CAPTIONS_ENDPOINT = "/wefeed-mobile-bff/subject-api/get-stream-captions"
+        const val TV_PLAY_INFO_ENDPOINT = "/wefeed-tv-bff/subject/play-info/v2"
         const val TAB_OPERATING_ENDPOINT = "/wefeed-mobile-bff/tab-operating"
         const val SEASON_INFO_ENDPOINT = "/wefeed-mobile-bff/subject-api/season-info/v2"
 
@@ -65,8 +66,14 @@ class MovieBoxClient(private val region: String = DEFAULT_REGION) {
             "https://api6sg.aoneroom.com",
             "https://api.inmoviebox.com",
         )
+
+        // Only the TV host serves /wefeed-tv-bff (the other TV-pool entries answer 404)
+        // and its play-info works unauthenticated with X-Client-Status=1.
+        val TV_HOSTS = listOf("https://tv.aoneroom.com")
         // 404 is not retried on the mobile BFF (the Android client only retries it for TV).
         val RETRY_CODES = setOf(403, 406, 407, 429, 500, 502, 503, 504)
+        val TV_RETRY_CODES = RETRY_CODES + 404
+        const val MAX_CAPTION_STREAM_IDS = 4
 
         // The BFF has many mirrors, but walking all of them waits minutes when
         // they are down. A request tries at most this many hosts within the
@@ -89,6 +96,7 @@ class MovieBoxClient(private val region: String = DEFAULT_REGION) {
     private var token: String? = AppStorage.getString(tokenKey)
     private var tokenExpiry: Long = jwtExpiry(token) ?: 0L
     private var hostIndex = 0
+    private var tvHostIndex = 0
     private val subtitleCache = MovieBoxBoundedCache<String, List<MovieBoxSubtitle>>(SUBTITLE_CACHE_ENTRIES)
     private val subtitleCacheMutex = Mutex()
 
@@ -188,6 +196,7 @@ class MovieBoxClient(private val region: String = DEFAULT_REGION) {
         query: Map<String, String>,
         body: String,
         withToken: Boolean,
+        tv: Boolean = false,
     ): Pair<Int, String> {
         val nowMs = now()
         val timestamp = nowMs.toString()
@@ -202,15 +211,17 @@ class MovieBoxClient(private val region: String = DEFAULT_REGION) {
         val contentTypeValue = contentTypeObj.toString()
         val userAgent = "com.community.oneroom/$VERSION_CODE (Linux; U; Android 14; en_US; SM-S911B; Build/TP1A.220624.014; Cronet/135.0.7012.3)"
 
+        val hosts = if (tv) TV_HOSTS else HOSTS
+        val retryCodes = if (tv) TV_RETRY_CODES else RETRY_CODES
         var lastCode = 0
         var lastBody = ""
         val deadline = now() + HOST_LOOP_DEADLINE_MS
 
-        for ((attempt, idx) in hostOrder(hostIndex, HOSTS.size, MAX_HOSTS_PER_REQUEST).withIndex()) {
+        for ((attempt, idx) in hostOrder(if (tv) tvHostIndex else hostIndex, hosts.size, MAX_HOSTS_PER_REQUEST).withIndex()) {
             // Don't start another host once the budget is gone: the UI should get
             // an answer (or an error) instead of waiting for minutes.
             if (attempt > 0 && now() >= deadline) break
-            val baseUrl = HOSTS[idx]
+            val baseUrl = hosts[idx]
             val hostNetloc = baseUrl.removePrefix("https://")
 
             val allQuery = LinkedHashMap<String, String>()
@@ -255,7 +266,7 @@ class MovieBoxClient(private val region: String = DEFAULT_REGION) {
                 "X-Idle-Data" to "1",
                 "X-Client-Info" to clientInfoJson(clientBuild),
             )
-            if (withToken && !token.isNullOrEmpty()) {
+            if (withToken && !tv && !token.isNullOrEmpty()) {
                 headers["Authorization"] = "Bearer $token"
                 headers["X-Client-Status"] = "0"
             } else {
@@ -299,8 +310,8 @@ class MovieBoxClient(private val region: String = DEFAULT_REGION) {
                 appendLine("sentTimestamp=<${sent.headers["X-Timestamp"]}>")
                 appendLine("sentSignature=<${sent.headers["x-tr-signature"]}>")
             }
-            if (lastCode !in RETRY_CODES) {
-                hostIndex = idx
+            if (lastCode !in retryCodes) {
+                if (tv) tvHostIndex = idx else hostIndex = idx
                 break
             }
         }
@@ -467,6 +478,30 @@ class MovieBoxClient(private val region: String = DEFAULT_REGION) {
         playInfo(subjectId, resourceId, se = se, ep = ep, quality = quality),
     )
 
+    /**
+     * TV BFF play-info: unauthenticated, signed for tv.aoneroom.com. It returns full
+     * progressive H.264 MP4s (`data.resources`) where the mobile BFF only sends DASH.
+     * A 407 signature hiccup gets one fresh-timestamp retry.
+     */
+    suspend fun tvPlayInfo(subjectId: String, se: Int = 0, ep: Int = 0): String {
+        val query = mapOf(
+            "subjectId" to subjectId,
+            "se" to se.toString(),
+            "ep" to ep.toString(),
+            "vipLevel" to "1",
+            "isVip" to "true",
+        )
+        var result = rawRequest("GET", TV_PLAY_INFO_ENDPOINT, query, "", withToken = false, tv = true)
+        if (result.first !in 200..299) {
+            result = rawRequest("GET", TV_PLAY_INFO_ENDPOINT, query, "", withToken = false, tv = true)
+        }
+        val (code, body) = result
+        return if (code in 200..299) body else errorJson(code, body)
+    }
+
+    suspend fun tvPlayStreams(subjectId: String, se: Int = 0, ep: Int = 0): List<PlayStream> =
+        parseTvPlayStreams(tvPlayInfo(subjectId, se = se, ep = ep)).playableStreams()
+
     suspend fun detailExtras(subjectId: String): MovieBoxDetailExtras =
         parseDetailExtras(detail(subjectId), fallbackSubjectId = subjectId)
 
@@ -513,19 +548,36 @@ class MovieBoxClient(private val region: String = DEFAULT_REGION) {
         playInfoRaw: String? = null,
         se: Int = 0,
         ep: Int = 0,
+        extraStreamIds: List<String> = emptyList(),
     ): List<MovieBoxSubtitle> {
         val all = mutableListOf<MovieBoxSubtitle>()
         if (playInfoRaw != null) all += parsePlaySubtitles(playInfoRaw)
         // get-ext-captions only accepts positive numeric resource ids; user-uploaded
         // resources are negative and answer PARAMS_ERROR (same guard as the Android client).
         if (resourceId != null && resourceId.isNotEmpty() && resourceId != "0" && resourceId.all { it.isDigit() }) {
-            runCatching { all += parseCaptions(extCaptions(subjectId, resourceId, se = se, ep = ep)) }
+            all += captionTracks { extCaptions(subjectId, resourceId, se = se, ep = ep) }
         }
-        if (streamId != null) {
-            runCatching { all += parseCaptions(streamCaptions(subjectId, streamId)) }
+        // The selected stream can be a TV/mirror resource whose key has no captions,
+        // while the mobile play-info streamId (or a TV resourceId) still does.
+        val captionStreamIds = (listOfNotNull(streamId) + extraStreamIds)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(MAX_CAPTION_STREAM_IDS)
+        for (id in captionStreamIds) {
+            all += captionTracks { streamCaptions(subjectId, id) }
         }
         return dedupeSubtitles(all)
     }
+
+    private suspend fun captionTracks(block: suspend () -> String): List<MovieBoxSubtitle> =
+        try {
+            parseCaptions(block())
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            emptyList()
+        }
 
     /**
      * Full subtitle set for a play session: the active subject plus at most

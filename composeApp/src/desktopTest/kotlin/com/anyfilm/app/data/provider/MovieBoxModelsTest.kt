@@ -463,4 +463,90 @@ class MovieBoxModelsTest {
         assertEquals(0, bffErrorCode("""{"code":0,"data":{}}"""))
         assertNull(bffErrorCode("not json"))
     }
+
+    // ── TV BFF, ordering and subtitle ids ──────────────────────────────
+
+    @Test
+    fun parsesTvBffResourcesWithMetadataAndDedupesSharedUrls() {
+        val raw = """
+            {"code":0,"data":{"streams":[],"title":"Project Hail Mary_360P","resources":[
+              {"url":"https://bcdnt.hakunaymatata.com/bt/x.mp4?sign=a","duration":5029,"resolution":"360p","codec":"h264","resourceId":"11"},
+              {"url":"https://bcdnt.hakunaymatata.com/convert-h264/y.mp4?sign=b","duration":9391,"resolution":"480p","codec":"h264","resourceId":"12"},
+              {"url":"https://bcdnt.hakunaymatata.com/convert-h264/y.mp4?sign=b","duration":9391,"resolution":"1080p","codec":"h264","resourceId":"13"},
+              {"url":"https://bcdnt.hakunaymatata.com/resource/z.mp4?sign=c","duration":9391,"resolution":"2160p","codec":"hevc","resourceId":"14"},
+              {"url":"https://macdn.aoneroom.com/preview/trap.mp4","duration":23,"resolution":"360p","codec":"h264","resourceId":"15"}
+            ]}}
+        """.trimIndent()
+
+        val streams = parseTvPlayStreams(raw)
+
+        assertEquals(3, streams.size)
+        assertEquals(360, streams[0].resolution)
+        assertEquals("h264", streams[0].codecName)
+        assertEquals("11", streams[0].streamKey)
+        assertEquals(480, streams[1].resolution)
+        assertEquals("12", streams[1].streamKey)
+        assertTrue(streams[1].isH264)
+        assertEquals(2160, streams[2].resolution)
+        assertEquals("hevc", streams[2].codecName)
+        assertEquals(9391, streams[1].duration)
+    }
+
+    @Test
+    fun ordersH264FirstAndCollectsSubtitleIdsFromMobileThenTv() {
+        val dash = PlayStream(format = "DASH", url = "https://sbcdn5.example/index.mpd", codecName = "hevc", id = "900")
+        val tv = listOf(
+            PlayStream(format = "MP4", url = "https://bcdnt.example/480.mp4", codecName = "h264", id = "1", resolutions = "480"),
+            PlayStream(format = "MP4", url = "https://bcdnt.example/360.mp4", codecName = "h264", id = "2", resolutions = "360"),
+            PlayStream(format = "MP4", url = "https://bcdnt.example/2160.mp4", codecName = "hevc", id = "3", resolutions = "2160"),
+        )
+        val web = listOf(
+            PlayStream(format = "MP4", url = "https://macdn.example/720.mp4", codecName = "h264", id = "w", resolutions = "720"),
+        )
+        val mirror = listOf(
+            PlayStream(format = "MP4", url = "https://bcdn6.example/mirror.mp4", codecName = "h264", id = "m", resolutions = "1080"),
+        )
+
+        val ordered = orderPlaybackCandidates(mobile = listOf(dash), web = web, tv = tv, mirrors = mirror)
+
+        assertEquals(
+            listOf("480", "360", "720", "2160", "1080"),
+            ordered.map { it.resolution.toString() },
+        )
+        assertTrue(ordered.none { it.format == "DASH" }, "DASH cannot reach the player")
+
+        val mobileRaw = """{"code":0,"data":{"streams":[{"id":"2100815373565056176","format":"DASH","url":"https://sbcdn5.example/index.mpd","codecName":"hevc"}]}}"""
+        val tvRaw = """
+            {"code":0,"data":{"resources":[
+              {"url":"https://bcdnt.example/480.mp4","resolution":"480p","codec":"h264","resourceId":"12"},
+              {"url":"https://bcdnt.example/360.mp4","resolution":"360p","codec":"h264","resourceId":"11"},
+              {"url":"https://bcdnt.example/2160.mp4","resolution":"2160p","codec":"hevc","resourceId":"14"},
+              {"url":"https://bcdnt.example/extra.mp4","resolution":"720p","codec":"h264","resourceId":"15"}
+            ]}}
+        """.trimIndent()
+
+        val ids = collectSubtitleStreamIds(mobileRaw, tvRaw)
+
+        assertEquals("2100815373565056176", ids.first(), "mobile streamId is the primary caption key")
+        assertEquals(listOf("2100815373565056176", "12", "11", "14"), ids, "TV resourceIds follow, capped at four")
+    }
+
+    @Test
+    fun parsesResourceMirrorMetadataForPlayback() {
+        val raw = """
+            {"code":0,"data":{"list":[
+              {"resourceLink":"https://bcdn6.hakunaymatata.com/bt/x.mp4?sign=a","size":"292562546","resolution":360,"codecName":"hevc","duration":9391,"resourceId":"7905","se":0,"ep":0},
+              {"resourceLink":"","size":"10","resolution":1080,"resourceId":"0"}
+            ]}}
+        """.trimIndent()
+
+        val mirrors = parseResourceMirrors(raw)
+
+        assertEquals(1, mirrors.size)
+        assertEquals(360, mirrors[0].toPlayStream().resolution)
+        assertEquals("hevc", mirrors[0].toPlayStream().codecName)
+        assertEquals("7905", mirrors[0].toPlayStream().streamKey)
+        assertEquals("292562546", mirrors[0].toPlayStream().size)
+        assertEquals(9391, mirrors[0].duration)
+    }
 }

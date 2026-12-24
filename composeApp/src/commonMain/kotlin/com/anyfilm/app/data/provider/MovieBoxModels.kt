@@ -484,6 +484,40 @@ fun parsePlaySubtitles(raw: String): List<MovieBoxSubtitle> {
     return info.subTitleList + info.subtitles.subtitleEntries()
 }
 
+/**
+ * TV BFF `/wefeed-tv-bff/subject/play-info/v2` keeps its streams under `data.resources`
+ * (with `url`, `resolution`, `codec`/`codecName`) and returns no `data.streams`. The TV
+ * host delivers full progressive H.264 MP4s while the mobile BFF only had DASH HEVC.
+ */
+fun parseTvPlayStreams(raw: String): List<PlayStream> = try {
+    val root = json.parseToJsonElement(raw) as? JsonObject ?: return emptyList()
+    val data = root.dataObject()
+    val entries = data.firstItems("streams", "streamList").toList() +
+        data.firstItems("resources").toList()
+    entries.mapNotNull { element ->
+        val obj = element as? JsonObject ?: return@mapNotNull null
+        val url = (obj.text("url") ?: obj.text("resourceLink") ?: obj.text("playUrl"))
+            ?.trim()
+            ?.takeIf { it.startsWith("http") && !isPlaceholderMediaUrl(it) }
+            ?: return@mapNotNull null
+        val resolution = obj.text("resolution") ?: obj.text("resolutions") ?: obj.text("quality") ?: ""
+        val codec = obj.text("codecName") ?: obj.text("codec") ?: ""
+        PlayStream(
+            format = obj.text("format") ?: "MP4",
+            url = url,
+            resolutions = resolution,
+            size = obj.text("size").orEmpty(),
+            duration = obj.text("duration")?.toDoubleOrNull()?.toInt() ?: 0,
+            codecName = codec,
+            signCookie = obj.text("signCookie").orEmpty(),
+            // TV `resources[].resourceId` is accepted by get-stream-captions as id.
+            id = obj.text("id") ?: obj.text("streamId") ?: obj.text("resourceId") ?: "",
+        )
+    }.distinctBy { it.url }
+} catch (_: Exception) {
+    emptyList()
+}
+
 // ── Dubs, resources and captions ────────────────────────────────────────
 
 @Serializable
@@ -820,9 +854,28 @@ data class ResourceItem(
     val downloadUrl: String = "",
     val url: String = "",
     val signCookie: String = "",
+    @Serializable(with = FlexibleStringSerializer::class) val size: String = "",
+    @Serializable(with = FlexibleStringSerializer::class) val resolution: String = "",
+    val codecName: String = "",
+    @Serializable(with = FlexibleIntSerializer::class) val duration: Int = 0,
+    val resourceId: String = "",
+    @Serializable(with = FlexibleIntSerializer::class) val se: Int = 0,
+    @Serializable(with = FlexibleIntSerializer::class) val ep: Int = 0,
 ) {
     val playUrl: String get() = resourceLink.ifEmpty { downloadUrl }.ifEmpty { url }
 }
+
+/** Converts a `/resource/v2` mirror (including codec/quality metadata) into a player candidate. */
+fun ResourceItem.toPlayStream(): PlayStream = PlayStream(
+    format = "MP4",
+    url = playUrl,
+    resolutions = resolution,
+    size = size,
+    duration = duration,
+    codecName = codecName,
+    signCookie = signCookie,
+    id = resourceId,
+)
 
 fun parseResourceMirrors(raw: String): List<ResourceItem> = try {
     json.decodeFromString<ResourceResponse>(raw).data?.list?.filter { it.playUrl.isNotEmpty() } ?: emptyList()
