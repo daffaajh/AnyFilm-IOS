@@ -17,12 +17,13 @@ on:
 
 jobs:
   build-ipa:
-    name: Build unsigned IPA
+    # IPA + simulator smoke test share ONE macOS job on purpose: the separate
+    # macOS arm64 smoke job was repeatedly cancelled by GitHub capacity limits
+    # ("not acquired by Runner ... after multiple attempts") after 15 minutes
+    # in the queue, while this job got a runner. One runner = both checks.
+    name: Build unsigned IPA + simulator smoke test
     runs-on: macos-15
-    timeout-minutes: 45
-    # Scheduled runs only chase the simulator smoke test: the IPA already
-    # exists, so it must not be rebuilt on every retry.
-    if: github.event_name != 'schedule'
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -97,30 +98,8 @@ jobs:
           path: build/AnyFilm-unsigned.ipa
           if-no-files-found: error
 
-  simulator-smoke:
-    name: Simulator smoke test
-    runs-on: macos-15
-    timeout-minutes: 45
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Set up Gradle cache
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Install XcodeGen
-        run: brew install xcodegen
-
-      - name: Generate Xcode project
-        working-directory: iosApp
-        run: xcodegen generate
-
+      # Simulator smoke test reuses the checkout/toolchain above (already
+      # warmed up by the archive build) and runs after the IPA is uploaded.
       - name: Build for simulator
         run: |
           chmod +x gradlew
