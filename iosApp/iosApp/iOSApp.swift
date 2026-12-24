@@ -50,16 +50,33 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             completionHandler: completionHandler
         )
     }
+
+    // Process is terminating while still in the foreground: tell the backend
+    // this device is offline so the admin dashboard and playback lock follow.
+    func applicationWillTerminate(_ application: UIApplication) {
+        AppLifecycleKt.onAppBackgrounded()
+    }
 }
 
 @main
 struct iOSApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             ComposeView()
                 .ignoresSafeArea(.keyboard) // Compose has its own keyboard handler
+        }
+        .onChange(of: scenePhase) { phase in
+            switch phase {
+            case .background:
+                AppLifecycleKt.onAppBackgrounded()
+            case .active:
+                AppLifecycleKt.onAppForegrounded()
+            default:
+                break
+            }
         }
     }
 }

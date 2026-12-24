@@ -8,18 +8,23 @@ import com.anyfilm.app.data.backend.SharedBackendClient
 import com.anyfilm.app.data.network.createHttpClient
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.pluginOrNull
+import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.plugins.websocket.webSocket
+import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
+import io.ktor.websocket.close
 import io.ktor.websocket.readText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -52,7 +57,11 @@ data class RealtimeEvent(
     val isSeries: Boolean? = null,
     val session: HandoffSession? = null,
 ) {
-    enum class Type { Ready, NewFilm, Handoff, HandoffSent, Presence, SessionRevoked, Unknown }
+    /**
+     * [PlaybackConflict] means another device now owns the account's single
+     * stream: the message is "<device> sedang menonton, silahkan keluar".
+     */
+    enum class Type { Ready, NewFilm, Handoff, HandoffSent, PlaybackConflict, Presence, SessionRevoked, Unknown }
 }
 
 /**
@@ -86,11 +95,23 @@ data class HandoffSession(
  * for the app's online indicator. The socket reconnects with exponential
  * backoff (2s → 30s) while it is not stopped and the account is still logged
  * in; it never reconnects while logged out.
+ *
+ * Presence: while the socket is open a `{"type":"ping"}` packet is sent every
+ * [HEARTBEAT_MS] (10s, matching the server timeout window). [goOffline] sends
+ * `{"type":"away"}` when the app leaves the foreground so the device shows
+ * offline in the admin dashboard immediately instead of after the server's
+ * heartbeat timeout.
  */
 object RealtimeHub {
     private const val MIN_BACKOFF_MS = 2_000L
     private const val MAX_BACKOFF_MS = 30_000L
     private const val LOGIN_RETRY_MS = 5_000L
+
+    /** Presence heartbeat cadence required by the backend (10 seconds). */
+    const val HEARTBEAT_MS = 10_000L
+    private const val AWAY_FLUSH_MS = 700L
+    private const val PING_FRAME = """{"type":"ping"}"""
+    private const val AWAY_FRAME = """{"type":"away"}"""
 
     /** Old banners are obsolete anyway; keep the queue from growing forever. */
     private const val MAX_PENDING = 8
@@ -112,25 +133,69 @@ object RealtimeHub {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private var connection: Job? = null
-    private var stopped = true
+    private var activeSession: DefaultClientWebSocketSession? = null
+    private var running = false
+
+    /** Bumped on every start/stop/goOffline so an old connection loop exits. */
+    private var generation = 0L
     private var sequence = 0L
 
     fun start() {
-        if (connection?.isActive == true) return
-        stopped = false
-        connection = scope.launch { connectLoop() }
+        if (running && connection?.isActive == true) return
+        running = true
+        val gen = ++generation
+        connection?.cancel()
+        connection = scope.launch { connectLoop(gen) }
     }
 
     fun stop() {
-        stopped = true
+        running = false
+        generation += 1
         connection?.cancel()
         connection = null
+        activeSession = null
         isConnected = false
     }
 
-    private suspend fun connectLoop() {
+    /**
+     * App left the foreground (background / terminating): tell the server the
+     * device is away right now and stop reconnecting until [start] is called
+     * again. The server frees any playback session owned by this device.
+     */
+    fun goOffline() {
+        running = false
+        generation += 1
+        isConnected = false
+        val session = activeSession
+        activeSession = null
+        val job = connection
+        connection = null
+        if (session == null) {
+            job?.cancel()
+            return
+        }
+        // Enqueue `away` before anything is cancelled so it flushes over the
+        // live socket; the server closes the socket in response.
+        val queued = runCatching { session.outgoing.trySend(Frame.Text(AWAY_FRAME)) }.isSuccess
+        scope.launch {
+            try {
+                if (queued) delay(AWAY_FLUSH_MS)
+                withTimeoutOrNull(500) {
+                    session.close(CloseReason(CloseReason.Codes.NORMAL, "away"))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                // Socket already gone.
+            } finally {
+                job?.cancel()
+            }
+        }
+    }
+
+    private suspend fun connectLoop(gen: Long) {
         var backoff = MIN_BACKOFF_MS
-        while (!stopped) {
+        while (gen == generation && currentCoroutineContext().isActive) {
             // Login/logout can happen from the shell while this loop is alive;
             // isLoggedIn is a plain getter, so wait for it instead of exiting.
             if (!SharedBackendClient.isLoggedIn) {
@@ -145,15 +210,38 @@ object RealtimeHub {
                 continue
             }
             val client = openClient()
+            var openedSession: DefaultClientWebSocketSession? = null
             try {
                 client.webSocket(url) {
+                    val session = this
+                    openedSession = session
+                    activeSession = session
                     isConnected = true
-                    for (frame in incoming) {
-                        if (frame !is Frame.Text) continue
-                        val event = parseEvent(frame.readText())
-                        // A server `ready` means the session is healthy again.
-                        if (event.type == RealtimeEvent.Type.Ready) backoff = MIN_BACKOFF_MS
-                        publish(event)
+                    // Presence heartbeat: a packet every 10 seconds keeps the
+                    // device online on the server and in the admin dashboard.
+                    val heartbeat = launch {
+                        while (isActive) {
+                            delay(HEARTBEAT_MS)
+                            if (gen != generation) break
+                            try {
+                                session.send(Frame.Text(PING_FRAME))
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Throwable) {
+                                break
+                            }
+                        }
+                    }
+                    try {
+                        for (frame in incoming) {
+                            if (frame !is Frame.Text) continue
+                            val event = parseEvent(frame.readText())
+                            // A server `ready` means the session is healthy again.
+                            if (event.type == RealtimeEvent.Type.Ready) backoff = MIN_BACKOFF_MS
+                            publish(event)
+                        }
+                    } finally {
+                        heartbeat.cancel()
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -161,10 +249,15 @@ object RealtimeHub {
             } catch (_: Throwable) {
                 // Handshake failed or connection dropped: reconnect below.
             } finally {
-                isConnected = false
+                // Only the loop that still owns the active socket flips the
+                // indicator; a reconnect may already have installed a new one.
+                if (openedSession != null && activeSession === openedSession) {
+                    activeSession = null
+                    isConnected = false
+                }
                 client.close()
             }
-            if (stopped) break
+            if (gen != generation) break
             // Logged out while connected: wait for the next login instead of
             // burning the backoff on doomed handshakes.
             if (!SharedBackendClient.isLoggedIn) {
@@ -191,12 +284,32 @@ object RealtimeHub {
             return
         }
         if (event.type != RealtimeEvent.Type.NewFilm &&
-            event.type != RealtimeEvent.Type.Handoff
+            event.type != RealtimeEvent.Type.Handoff &&
+            event.type != RealtimeEvent.Type.PlaybackConflict
         ) {
             return
         }
         pendingEvents.add(event)
         while (pendingEvents.size > MAX_PENDING) pendingEvents.removeAt(0)
+    }
+
+    /**
+     * Fallback for a playback conflict detected over HTTP (heartbeat 409) when
+     * the socket event may not arrive: feeds the same PlaybackConflict path so
+     * the player exits and the banner says "<device> sedang menonton, silahkan
+     * keluar".
+     */
+    fun reportPlaybackConflict(deviceId: String, deviceName: String, message: String) {
+        publish(
+            RealtimeEvent(
+                type = RealtimeEvent.Type.PlaybackConflict,
+                seq = ++sequence,
+                rawType = "playback-conflict",
+                deviceId = deviceId,
+                deviceName = deviceName,
+                message = message,
+            ),
+        )
     }
 
     /**
@@ -237,6 +350,8 @@ object RealtimeHub {
             "new-film", "newfilm" -> RealtimeEvent.Type.NewFilm
             "handoff" -> RealtimeEvent.Type.Handoff
             "handoff-sent", "handoffsent" -> RealtimeEvent.Type.HandoffSent
+            "playback-conflict", "playbackconflict", "device-conflict" ->
+                RealtimeEvent.Type.PlaybackConflict
             "session-revoked", "sessionrevoked" -> RealtimeEvent.Type.SessionRevoked
             "presence" -> RealtimeEvent.Type.Presence
             else -> RealtimeEvent.Type.Unknown

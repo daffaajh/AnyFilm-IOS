@@ -24,8 +24,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,16 +44,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import com.anyfilm.app.AirPlayButton
 import com.anyfilm.app.PlayerPrefs
 import com.anyfilm.app.VideoPlayer
 import com.anyfilm.app.data.DubOption
 import com.anyfilm.app.data.PlaybackRequest
 import com.anyfilm.app.data.Provider
+import com.anyfilm.app.data.RealtimeEvent
+import com.anyfilm.app.data.RealtimeHub
 import com.anyfilm.app.data.SubtitleColor
 import com.anyfilm.app.data.SubtitleStyleStore
 import com.anyfilm.app.data.WatchEntry
 import com.anyfilm.app.data.WatchHistory
+import com.anyfilm.app.data.backend.BackendDevice
+import com.anyfilm.app.data.backend.BackendException
 import com.anyfilm.app.data.backend.SharedBackendClient
 import com.anyfilm.app.data.download.PlatformFiles
 import com.anyfilm.app.data.mediaHeaders
@@ -82,9 +87,11 @@ import com.anyfilm.app.theme.EditorialType
 import com.anyfilm.app.theme.Graphite
 import com.anyfilm.app.theme.HairlineDark
 import com.anyfilm.app.theme.Ink
+import com.anyfilm.app.theme.JazeeraOrange
 import com.anyfilm.app.theme.LiveRed
 import com.anyfilm.app.theme.PillShape
 import com.anyfilm.app.theme.Spacing
+import com.anyfilm.app.theme.SurfaceDark
 import com.anyfilm.app.theme.TextHeadline
 import com.anyfilm.app.theme.TextPrimary
 import com.anyfilm.app.theme.TextSecondary
@@ -93,6 +100,7 @@ import com.anyfilm.app.ui.components.ChoicePill
 import com.anyfilm.app.ui.components.DarkPill
 import com.anyfilm.app.ui.components.ErrorBlock
 import com.anyfilm.app.ui.components.SectionEyebrow
+import com.anyfilm.app.ui.components.friendlyErrorMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.delay
@@ -152,6 +160,25 @@ fun PlayerScreen(
     var busyDeviceName by remember(request) { mutableStateOf<String?>(null) }
     var handoffBusy by remember(request) { mutableStateOf(false) }
     var handoffError by remember(request) { mutableStateOf<String?>(null) }
+    var exited by remember(request) { mutableStateOf(false) }
+    // "Pindah perangkat" (replaces the old AirPlay route picker): devices that
+    // are online and support TV playback can receive the running session.
+    var pickerOpen by remember(request) { mutableStateOf(false) }
+    var pickerDevices by remember(request) { mutableStateOf<List<BackendDevice>>(emptyList()) }
+    var pickerLoading by remember(request) { mutableStateOf(false) }
+    var pickerError by remember(request) { mutableStateOf<String?>(null) }
+    var switchBusy by remember(request) { mutableStateOf(false) }
+    var switchError by remember(request) { mutableStateOf<String?>(null) }
+    // Only realtime events newer than the moment this player opened count.
+    val playerOpenSeq = remember(request) { RealtimeHub.lastEvent?.seq ?: 0L }
+
+    /** Pauses and pops this player exactly once (conflict, handoff, takeover exit). */
+    fun leavePlayer() {
+        if (exited) return
+        exited = true
+        controller.pause()
+        onBack()
+    }
 
     val se = if (request.isSeries) currentSe else 0
     val ep = if (request.isSeries) currentEp else 0
@@ -467,28 +494,71 @@ fun PlayerScreen(
         } catch (e: Exception) {
             val message = e.message.orEmpty()
             if (isDeviceBusyError(message)) {
-                busyDeviceName = activeDeviceName(message)
+                val busyError = e as? BackendException
+                busyDeviceName = busyError?.activeDeviceName?.takeIf { it.isNotBlank() }
+                    ?: activeDeviceName(message)
                 handoffError = null
+                // The account is already watching elsewhere: do not keep
+                // playing locally while the conflict card is shown.
+                controller.pause()
             }
             logBackendFailure("start", e)
         }
     }
 
-    // Keep the backend session alive while the player stays open.
+    // Keep the backend session alive while the player stays open. A 5s beat
+    // makes a takeover by another device show up quickly.
     LaunchedEffect(request, backendSessionActive) {
         if (!backendSessionActive) return@LaunchedEffect
         while (true) {
-            delay(15_000)
+            delay(5_000)
             try {
                 SharedBackendClient.heartbeat(controller.state.positionMs, controller.state.durationMs)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                val message = e.message.orEmpty()
                 // Session moved to another device: stop heartbeating and never
                 // stop that device's stream on dispose.
-                if (isSessionLostError(e.message.orEmpty())) backendSessionActive = false
+                if (isSessionLostError(message)) {
+                    backendSessionActive = false
+                    val busyError = e as? BackendException
+                    val ownerId = busyError?.activeDeviceId
+                    if (busyError?.code == "device_busy" && !ownerId.isNullOrBlank()) {
+                        // The server also pushes playback-conflict over the
+                        // socket; this is the HTTP fallback when it is down.
+                        val owner = busyError.activeDeviceName.ifBlank { activeDeviceName(message) }
+                        RealtimeHub.reportPlaybackConflict(
+                            deviceId = ownerId,
+                            deviceName = owner,
+                            message = "$owner sedang menonton, silahkan keluar",
+                        )
+                    }
+                    break
+                }
                 logBackendFailure("heartbeat", e)
             }
+        }
+    }
+
+    // Realtime: another device took over the stream -> the app banner shows
+    // "<device> sedang menonton, silahkan keluar" and this player must exit.
+    // `handoff-sent` after our own "pindah perangkat" also unwinds this player;
+    // a takeover (target == this device) never asks us to leave.
+    LaunchedEffect(RealtimeHub.lastEvent) {
+        val event = RealtimeHub.lastEvent ?: return@LaunchedEffect
+        if (event.seq <= playerOpenSeq) return@LaunchedEffect
+        val currentId = SharedBackendClient.currentDevice?.id
+        val movedToOther = event.targetDeviceId.isNotBlank() && event.targetDeviceId != currentId
+        if (event.type == RealtimeEvent.Type.PlaybackConflict ||
+            (event.type == RealtimeEvent.Type.HandoffSent && movedToOther)
+        ) {
+            backendSessionActive = false
+            busyDeviceName = null
+            handoffError = null
+            switchError = null
+            pickerOpen = false
+            leavePlayer()
         }
     }
 
@@ -526,9 +596,12 @@ fun PlayerScreen(
                     targetDeviceId = targetDeviceId,
                     title = request.title,
                     positionMs = position,
+                    posterUrl = request.posterUrl,
+                    durationMs = controller.state.durationMs,
                 )
                 busyDeviceName = null
                 backendSessionActive = true
+                controller.play()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -536,6 +609,62 @@ fun PlayerScreen(
                 logBackendFailure("handoff", e)
             } finally {
                 handoffBusy = false
+            }
+        }
+    }
+
+    /** Loads the account's devices for the "Pindah perangkat" picker. */
+    fun openDevicePicker() {
+        if (switchBusy) return
+        pickerOpen = true
+        switchError = null
+        pickerError = null
+        pickerDevices = emptyList()
+        pickerLoading = true
+        scope.launch {
+            try {
+                if (!SharedBackendClient.isLoggedIn) {
+                    pickerError = "Masuk ke akun untuk memindahkan tontonan ke perangkat lain."
+                } else {
+                    pickerDevices = SharedBackendClient.listDevices()
+                    pickerError = null
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                pickerError = friendlyErrorMessage(e.message.orEmpty())
+                logBackendFailure("devices", e)
+            } finally {
+                pickerLoading = false
+            }
+        }
+    }
+
+    /** Hands the running session to [target] (online + supportsTv) and leaves here. */
+    fun switchToDevice(target: BackendDevice) {
+        if (switchBusy) return
+        switchBusy = true
+        switchError = null
+        val position = controller.state.positionMs
+        scope.launch {
+            try {
+                SharedBackendClient.handoffTo(
+                    targetDeviceId = target.id,
+                    title = request.title,
+                    positionMs = position,
+                    posterUrl = request.posterUrl,
+                    durationMs = controller.state.durationMs,
+                )
+                backendSessionActive = false
+                pickerOpen = false
+                leavePlayer()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                switchError = friendlyHandoffError(e.message)
+                logBackendFailure("handoff", e)
+            } finally {
+                switchBusy = false
             }
         }
     }
@@ -617,9 +746,16 @@ fun PlayerScreen(
                         .padding(Spacing.md),
                 ) {
                     Text(
-                        text = "Akun ini sedang menonton di $deviceName",
+                        text = "$deviceName sedang menonton, silahkan keluar",
                         style = EditorialType.bodySm,
                         color = TextHeadline,
+                    )
+                    Spacer(Modifier.height(Spacing.xxs))
+                    Text(
+                        text = "Hanya satu perangkat yang bisa menonton dalam satu akun. " +
+                            "Pindahkan sesi ke perangkat ini atau keluar dari pemutar.",
+                        style = EditorialType.caption,
+                        color = TextSecondary,
                     )
                     handoffError?.let { message ->
                         Spacer(Modifier.height(Spacing.xs))
@@ -630,9 +766,10 @@ fun PlayerScreen(
                         DarkPill(if (handoffBusy) "Memindahkan…" else "Pindahkan ke perangkat ini") {
                             if (!handoffBusy) moveSessionHere()
                         }
-                        DarkPill("Batal") {
+                        DarkPill("Keluar") {
                             busyDeviceName = null
                             handoffError = null
+                            leavePlayer()
                         }
                     }
                 }
@@ -732,8 +869,14 @@ fun PlayerScreen(
                 } else {
                     Spacer(Modifier.weight(1f))
                 }
-                Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                    AirPlayButton(Modifier.size(28.dp))
+                // Pindah perangkat: replaces the old AirPlay route picker.
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clickable(onClickLabel = "Pindah perangkat") { openDevicePicker() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("⇄", style = EditorialType.headlineSm, color = TextHeadline)
                 }
             }
 
@@ -978,6 +1121,109 @@ fun PlayerScreen(
             Spacer(Modifier.height(Spacing.huge))
             }
         }
+
+        if (pickerOpen) {
+            val currentId = SharedBackendClient.currentDevice?.id
+            val candidates = pickerDevices.filter { device ->
+                device.id != currentId && device.online && device.supportsTv
+            }
+            AlertDialog(
+                onDismissRequest = { if (!switchBusy) pickerOpen = false },
+                containerColor = SurfaceDark,
+                title = {
+                    Text("Pindah perangkat", style = EditorialType.headlineSm, color = TextHeadline)
+                },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        Text(
+                            text = "Pilih perangkat lain yang online dan mendukung TV. " +
+                                "Tontonan berlanjut di perangkat tersebut.",
+                            style = EditorialType.caption,
+                            color = TextSecondary,
+                        )
+                        Spacer(Modifier.height(Spacing.md))
+                        when {
+                            pickerLoading -> {
+                                Text("Memuat perangkat…", style = EditorialType.caption, color = TextSecondary)
+                            }
+                            pickerError != null -> {
+                                Text(
+                                    text = pickerError.orEmpty(),
+                                    style = EditorialType.caption,
+                                    color = LiveRed,
+                                )
+                            }
+                            candidates.isEmpty() -> {
+                                Text(
+                                    text = "Tidak ada perangkat lain yang online dan mendukung TV.",
+                                    style = EditorialType.caption,
+                                    color = TextSecondary,
+                                )
+                            }
+                            else -> {
+                                candidates.forEach { device ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable(enabled = !switchBusy) { switchToDevice(device) }
+                                            .padding(vertical = Spacing.sm),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                text = device.name.ifBlank { "Perangkat" },
+                                                style = EditorialType.headlineSm,
+                                                color = TextHeadline,
+                                                maxLines = 1,
+                                            )
+                                            Text(
+                                                text = buildString {
+                                                    if (device.platform.isNotBlank()) {
+                                                        append(device.platform)
+                                                        append(" · ")
+                                                    }
+                                                    append("Online · TV")
+                                                },
+                                                style = EditorialType.caption,
+                                                color = TextSecondary,
+                                            )
+                                        }
+                                        Text(
+                                            text = "Pindah ›",
+                                            style = EditorialType.button,
+                                            color = TextHeadline,
+                                        )
+                                    }
+                                    HorizontalDivider(color = HairlineDark)
+                                }
+                            }
+                        }
+                        switchError?.let { message ->
+                            Spacer(Modifier.height(Spacing.sm))
+                            Text(message, style = EditorialType.caption, color = LiveRed)
+                        }
+                        if (switchBusy) {
+                            Spacer(Modifier.height(Spacing.md))
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth().height(Spacing.xxs),
+                                color = JazeeraOrange,
+                                trackColor = Graphite,
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Text(
+                        text = "Tutup",
+                        style = EditorialType.button,
+                        color = TextSecondary,
+                        modifier = Modifier
+                            .clickable(enabled = !switchBusy) { pickerOpen = false }
+                            .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+                    )
+                },
+            )
+        }
     }
 }
 
@@ -1090,12 +1336,16 @@ private fun activeDeviceName(message: String): String {
         .ifBlank { "perangkat lain" }
 }
 
-/** Handoff needs the target device online over the WebSocket: say that in plain words. */
+/** Handoff needs an online, TV-capable target that is not this device: say it plainly. */
 private fun friendlyHandoffError(message: String?): String {
     val raw = message.orEmpty()
     return when {
+        raw.contains("TV", ignoreCase = true) || raw.contains("tidak mendukung", ignoreCase = true) ->
+            "Perangkat tujuan tidak mendukung pemutaran TV."
         raw.contains("online", ignoreCase = true) || raw.contains("websocket", ignoreCase = true) ->
             "Perangkat tujuan harus online (terhubung lewat WebSocket) untuk menerima sesi."
+        raw.contains("perangkat yang sama", ignoreCase = true) ->
+            "Pilih perangkat lain untuk menerima tontonan."
         raw.isNotBlank() -> raw
         else -> "Gagal memindahkan sesi. Coba lagi."
     }

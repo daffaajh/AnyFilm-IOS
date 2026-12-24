@@ -43,6 +43,7 @@ import com.anyfilm.app.theme.CanvasDark
 import com.anyfilm.app.theme.EditorialType
 import com.anyfilm.app.theme.HairlineDark
 import com.anyfilm.app.theme.JazeeraOrange
+import com.anyfilm.app.theme.LiveRed
 import com.anyfilm.app.theme.Slate
 import com.anyfilm.app.theme.Spacing
 import com.anyfilm.app.theme.Success
@@ -136,6 +137,7 @@ fun App() {
             when (event?.type) {
                 RealtimeEvent.Type.Ready -> SyncService.start()
                 RealtimeEvent.Type.NewFilm -> realtimeBanner = event
+                RealtimeEvent.Type.PlaybackConflict -> realtimeBanner = event
                 RealtimeEvent.Type.Handoff -> {
                     // A handoff requested by this very device must not banner here.
                     val target = event.session?.deviceId
@@ -386,7 +388,14 @@ private fun RealtimeBanner(
     onPlayHandoff: () -> Unit,
 ) {
     val handoff = event.type == RealtimeEvent.Type.Handoff
-    val accent = if (handoff) Amber else JazeeraOrange
+    val conflict = event.type == RealtimeEvent.Type.PlaybackConflict
+    val accent = when {
+        handoff -> Amber
+        conflict -> LiveRed
+        else -> JazeeraOrange
+    }
+    val ownerName = event.deviceName.ifBlank { "Perangkat lain" }
+    val conflictMessage = event.message.ifBlank { "$ownerName sedang menonton, silahkan keluar" }
     Column(Modifier.fillMaxWidth().background(SurfaceDark)) {
         Box(Modifier.fillMaxWidth().height(2.dp).background(accent))
         Row(
@@ -397,30 +406,36 @@ private fun RealtimeBanner(
         ) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    text = if (handoff) "LANJUTKAN" else "FILM BARU",
+                    text = when {
+                        handoff -> "LANJUTKAN"
+                        conflict -> "SESI BENTROK"
+                        else -> "FILM BARU"
+                    },
                     style = EditorialType.labelBlack,
                     color = accent,
                 )
                 Spacer(Modifier.height(Spacing.xs))
                 Text(
-                    text = if (handoff) {
-                        "Lanjutkan dari ${event.deviceName.ifBlank { "perangkat lain" }}"
-                    } else {
-                        event.title.ifBlank { "Film baru tersedia" }
+                    text = when {
+                        handoff -> "Lanjutkan dari ${event.deviceName.ifBlank { "perangkat lain" }}"
+                        conflict -> conflictMessage
+                        else -> event.title.ifBlank { "Film baru tersedia" }
                     },
                     style = EditorialType.headlineSm,
                     color = TextHeadline,
                 )
-                val detail = if (handoff) {
-                    val session = event.session
-                    if (session == null) {
-                        ""
-                    } else {
-                        val position = if (session.positionMs > 0) " · ${clockLabel(session.positionMs)}" else ""
-                        "${session.title.ifBlank { "Sesi aktif" }}$position"
+                val detail = when {
+                    handoff -> {
+                        val session = event.session
+                        if (session == null) {
+                            ""
+                        } else {
+                            val position = if (session.positionMs > 0) " · ${clockLabel(session.positionMs)}" else ""
+                            "${session.title.ifBlank { "Sesi aktif" }}$position"
+                        }
                     }
-                } else {
-                    event.message
+                    conflict -> "Hanya satu perangkat yang bisa menonton dalam satu akun."
+                    else -> event.message
                 }
                 if (detail.isNotBlank()) {
                     Spacer(Modifier.height(Spacing.xxs))

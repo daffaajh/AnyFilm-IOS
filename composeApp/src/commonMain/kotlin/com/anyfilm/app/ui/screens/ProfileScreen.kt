@@ -74,7 +74,6 @@ import com.anyfilm.app.theme.TextHeadline
 import com.anyfilm.app.theme.TextSecondary
 import com.anyfilm.app.ui.components.ChoicePill
 import com.anyfilm.app.ui.components.DarkPill
-import com.anyfilm.app.ui.components.SectionEyebrow
 import com.anyfilm.app.ui.components.friendlyErrorMessage
 import com.anyfilm.app.ui.formatBytes
 import kotlinx.coroutines.CancellationException
@@ -88,6 +87,12 @@ private const val KEY_PROVIDER = "pref_active_provider"
 
 /** Version of this build, compared with the backend's latest version. */
 private const val CURRENT_APP_VERSION = "1.0.0"
+
+/** Platform string stored for devices registered by this app. */
+private const val DEVICE_PLATFORM = "ios"
+
+/** APNs token kept by Notifications so it can be re-sent after login. */
+private const val APNS_TOKEN_KEY = "apns_token"
 
 /** One selectable preference: the persisted value plus its Indonesian label. */
 private data class PrefOption(val value: String, val label: String)
@@ -110,16 +115,20 @@ private val DnsChoices = dnsProviders.map { provider ->
 }
 
 /**
- * Profile hub: account session/device management, source/network preferences,
- * offline storage management, watch history, notification permission state and
- * app metadata. One 24sp eyebrow max; every other section uses the small black
- * uppercase label with a hairline.
+ * Profile hub, top to bottom: account (login form while signed out, only the
+ * Gmail address while signed in - tapping it opens [AccountScreen]), then
+ * Riwayat, Region & DNS, Player, Info Penyimpanan, Notifikasi and Tentang
+ * Aplikasi. Every section uses the small black uppercase label + hairline.
  */
 @Composable
 fun ProfileScreen(
     onOpenDownloads: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    var loggedIn by remember { mutableStateOf(SharedBackendClient.isLoggedIn) }
+    var accountEmail by remember { mutableStateOf(SharedBackendClient.currentUser?.email.orEmpty()) }
+    var showAccount by remember { mutableStateOf(false) }
+
     LaunchedEffect(Unit) { DownloadStore.load() }
     val entries = DownloadStore.entries
     val active = DownloadStore.active
@@ -146,6 +155,41 @@ fun ProfileScreen(
         }
     }
 
+    // Keep the top account row in step with login/logout from any screen
+    // (in-app form, account page, session-revoked pushed from another device).
+    LaunchedEffect(Unit) {
+        while (true) {
+            val nowLoggedIn = SharedBackendClient.isLoggedIn
+            val email = SharedBackendClient.currentUser?.email.orEmpty()
+            if (nowLoggedIn != loggedIn) loggedIn = nowLoggedIn
+            if (email != accountEmail) accountEmail = email
+            if (!nowLoggedIn) showAccount = false
+            delay(500)
+        }
+    }
+    LaunchedEffect(RealtimeHub.lastEvent) {
+        val event = RealtimeHub.lastEvent ?: return@LaunchedEffect
+        if (event.type == RealtimeEvent.Type.SessionRevoked) {
+            loggedIn = SharedBackendClient.isLoggedIn
+            accountEmail = SharedBackendClient.currentUser?.email.orEmpty()
+            showAccount = false
+        }
+    }
+
+    if (showAccount && loggedIn) {
+        AccountScreen(
+            email = accountEmail,
+            onBack = { showAccount = false },
+            onLoggedOut = {
+                loggedIn = SharedBackendClient.isLoggedIn
+                accountEmail = SharedBackendClient.currentUser?.email.orEmpty()
+                showAccount = false
+            },
+            modifier = modifier,
+        )
+        return
+    }
+
     Column(
         modifier
             .fillMaxSize()
@@ -170,60 +214,39 @@ fun ProfileScreen(
         }
         HorizontalDivider(color = HairlineDark)
 
+        // ── Akun: login form while signed out; only the Gmail address while
+        // signed in (tapping it opens the account page). ────────────────────
+        if (!loggedIn) {
+            LoginForm(
+                onLoggedIn = {
+                    loggedIn = SharedBackendClient.isLoggedIn
+                    accountEmail = SharedBackendClient.currentUser?.email.orEmpty()
+                },
+            )
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClickLabel = "Buka halaman akun") { showAccount = true }
+                    .padding(horizontal = Spacing.lg, vertical = Spacing.lg),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = accountEmail.ifBlank { "Akun tanpa email" },
+                    style = EditorialType.headlineSm,
+                    color = TextHeadline,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text("›", style = EditorialType.headlineSm, color = TextSecondary)
+            }
+            HorizontalDivider(color = HairlineDark)
+        }
+
         UpdateNotice()
 
-        // ── Akun ─────────────────────────────────────────────────────────
-        AccountSection()
-
-        // ── Sumber & jaringan: the only 24sp eyebrow on this screen ──────
-        Column(Modifier.padding(horizontal = Spacing.lg)) {
-            Spacer(Modifier.height(Spacing.xxl))
-            SectionEyebrow("Sumber & Jaringan")
-        }
-        ChoiceSetting(
-            label = "Provider aktif",
-            storageKey = KEY_PROVIDER,
-            options = ProviderChoices,
-            default = Provider.MovieBox.name,
-            note = {
-                "Disimpan untuk fitur berikutnya; pencarian dan pemutaran saat ini " +
-                    "tetap memilih sumber otomatis per judul."
-            },
-        )
-        ChoiceSetting(
-            label = "Region",
-            storageKey = REGION_STORAGE_KEY,
-            options = RegionChoices,
-            default = DEFAULT_REGION,
-            note = { selected ->
-                if (selected != appliedMovieBoxRegion) "Berlaku setelah app dibuka ulang." else null
-            },
-        )
-        ChoiceSetting(
-            label = "DNS provider",
-            storageKey = DOH_PROVIDER_STORAGE_KEY,
-            options = DnsChoices,
-            default = DohProvider.Cloudflare.name,
-        )
-        SettingRow("Player", "AVPlayer · AirPlay")
-
-        // ── Penyimpanan ──────────────────────────────────────────────────
-        SmallSectionLabel("Penyimpanan")
-        SettingRow("Download tersimpan", "${entries.size} judul · ${formatBytes(totalBytes)}")
-        if (active.isNotEmpty()) {
-            SettingRow("Unduhan berjalan", "${active.size} aktif")
-        }
-        SettingRow(
-            "Ruang bebas",
-            if (freeBytes >= 0) formatBytes(freeBytes) else "Tidak tersedia",
-        )
-        ActionRow("Buka Downloads", onClick = onOpenDownloads)
-        ActionRow(
-            label = "Hapus semua download",
-            enabled = entries.isNotEmpty() || active.isNotEmpty(),
-        ) { confirmClearDownloads = true }
-
-        // ── Riwayat ───────────────────────────────────────────────────────
+        // ── Riwayat ────────────────────────────────────────────────────────
         SmallSectionLabel("Riwayat")
         SettingRow("Lanjutkan menonton", "${history.size} judul")
         history.take(3).forEach { item ->
@@ -262,7 +285,56 @@ fun ProfileScreen(
             ActionRow("Hapus riwayat") { WatchHistory.clear() }
         }
 
-        // ── Notifikasi ────────────────────────────────────────────────────
+        // ── Region & DNS ───────────────────────────────────────────────────
+        SmallSectionLabel("Region & DNS")
+        ChoiceSetting(
+            label = "Region",
+            storageKey = REGION_STORAGE_KEY,
+            options = RegionChoices,
+            default = DEFAULT_REGION,
+            note = { selected ->
+                if (selected != appliedMovieBoxRegion) "Berlaku setelah app dibuka ulang." else null
+            },
+        )
+        ChoiceSetting(
+            label = "DNS provider",
+            storageKey = DOH_PROVIDER_STORAGE_KEY,
+            options = DnsChoices,
+            default = DohProvider.Cloudflare.name,
+        )
+
+        // ── Player ─────────────────────────────────────────────────────────
+        SmallSectionLabel("Player")
+        ChoiceSetting(
+            label = "Provider aktif",
+            storageKey = KEY_PROVIDER,
+            options = ProviderChoices,
+            default = Provider.MovieBox.name,
+            note = {
+                "Disimpan untuk fitur berikutnya; pencarian dan pemutaran saat ini " +
+                    "tetap memilih sumber otomatis per judul."
+            },
+        )
+        SettingRow("Pemutar", "AVPlayer")
+        SettingRow("Pindah perangkat", "Perangkat online · dukungan TV")
+
+        // ── Info Penyimpanan ───────────────────────────────────────────────
+        SmallSectionLabel("Info Penyimpanan")
+        SettingRow("Download tersimpan", "${entries.size} judul · ${formatBytes(totalBytes)}")
+        if (active.isNotEmpty()) {
+            SettingRow("Unduhan berjalan", "${active.size} aktif")
+        }
+        SettingRow(
+            "Ruang bebas",
+            if (freeBytes >= 0) formatBytes(freeBytes) else "Tidak tersedia",
+        )
+        ActionRow("Buka Downloads", onClick = onOpenDownloads)
+        ActionRow(
+            label = "Hapus semua download",
+            enabled = entries.isNotEmpty() || active.isNotEmpty(),
+        ) { confirmClearDownloads = true }
+
+        // ── Notifikasi ─────────────────────────────────────────────────────
         SmallSectionLabel("Notifikasi")
         SettingRow("Status izin", permissionStatus)
         Row(
@@ -292,8 +364,8 @@ fun ProfileScreen(
         }
         HorizontalDivider(color = HairlineDark)
 
-        // ── Tentang ───────────────────────────────────────────────────────
-        SmallSectionLabel("Tentang")
+        // ── Tentang Aplikasi ───────────────────────────────────────────────
+        SmallSectionLabel("Tentang Aplikasi")
         SettingRow("Versi", "1.0 · M2")
         SettingRow("Minimum iOS", "15.0")
         SettingRow("Dibuat dengan", "Compose Multiplatform")
@@ -341,6 +413,564 @@ fun ProfileScreen(
                     color = TextSecondary,
                     modifier = Modifier
                         .clickable { confirmClearDownloads = false }
+                        .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+                )
+            },
+        )
+    }
+}
+
+/**
+ * Signed-out account block: login with any email or register with a plain
+ * @gmail.com address. A successful login starts sync + realtime immediately
+ * (the shell only watches the login flag).
+ */
+@Composable
+private fun LoginForm(onLoggedIn: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var emailInput by remember { mutableStateOf("") }
+    var passwordInput by remember { mutableStateOf("") }
+    var authBusy by remember { mutableStateOf(false) }
+    var authError by remember { mutableStateOf<String?>(null) }
+
+    /** The token may have arrived while signed out; after login the device can register it. */
+    suspend fun resendApnsToken() {
+        val token = AppStorage.getString(APNS_TOKEN_KEY)?.trim().orEmpty()
+        if (token.isEmpty()) return
+        try {
+            SharedBackendClient.registerPushToken(token)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            println("[Profile] registerPushToken failed: ${error.message}")
+        }
+    }
+
+    fun submitAuth(register: Boolean) {
+        if (authBusy) return
+        val email = emailInput.trim()
+        if (email.isEmpty() || passwordInput.isEmpty()) {
+            authError = "Email dan password wajib diisi."
+            return
+        }
+        scope.launch {
+            authBusy = true
+            authError = null
+            try {
+                if (register) {
+                    SharedBackendClient.register(email, passwordInput)
+                } else {
+                    SharedBackendClient.login(email, passwordInput)
+                }
+                emailInput = ""
+                passwordInput = ""
+                SyncService.start()
+                RealtimeHub.start()
+                resendApnsToken()
+                onLoggedIn()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                authError = error.message ?: ""
+            } finally {
+                authBusy = false
+            }
+        }
+    }
+
+    Column(Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.md)) {
+        Text(
+            text = "Masuk untuk menyinkronkan riwayat, watchlist, dan perangkat.",
+            style = EditorialType.bodySm,
+            color = TextSecondary,
+        )
+        Spacer(Modifier.height(Spacing.lg))
+        AccountTextField(
+            value = emailInput,
+            onValueChange = { emailInput = it },
+            placeholder = "Email",
+            keyboardType = KeyboardType.Email,
+        )
+        Spacer(Modifier.height(Spacing.md))
+        AccountTextField(
+            value = passwordInput,
+            onValueChange = { passwordInput = it },
+            placeholder = "Password",
+            password = true,
+            keyboardType = KeyboardType.Password,
+        )
+        Spacer(Modifier.height(Spacing.lg))
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+            DarkPill(if (authBusy) "Memproses…" else "Masuk") {
+                if (!authBusy) submitAuth(register = false)
+            }
+            DarkPill("Daftar") {
+                if (!authBusy) submitAuth(register = true)
+            }
+        }
+        if (authBusy) {
+            Spacer(Modifier.height(Spacing.md))
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth().height(Spacing.xxs),
+                color = JazeeraOrange,
+                trackColor = Graphite,
+            )
+        }
+        val error = authError
+        if (error != null) {
+            Spacer(Modifier.height(Spacing.sm))
+            Text(
+                text = friendlyErrorMessage(error),
+                style = EditorialType.caption,
+                color = LiveRed,
+            )
+        }
+    }
+    HorizontalDivider(color = HairlineDark)
+}
+
+// ── Halaman akun (dibuka dengan mengetuk alamat Gmail) ──────────────────
+
+/** One row of the account device list, reduced to what the account page shows. */
+private data class AccountDevice(
+    val id: String,
+    val name: String,
+    val platform: String,
+    val online: Boolean,
+)
+
+/**
+ * Account page: active-device rename, every device of the account with
+ * presence + per-device logout, change password, and the session actions
+ * (keluar, keluar semua perangkat, hapus akun).
+ */
+@Composable
+private fun AccountScreen(
+    email: String,
+    onBack: () -> Unit,
+    onLoggedOut: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scope = rememberCoroutineScope()
+
+    var accountEmail by remember { mutableStateOf(email.ifBlank { SharedBackendClient.currentUser?.email.orEmpty() }) }
+    var currentDeviceId by remember { mutableStateOf(SharedBackendClient.currentDevice?.id) }
+    var deviceName by remember { mutableStateOf(SharedBackendClient.currentDevice?.name.orEmpty()) }
+
+    var accountBusy by remember { mutableStateOf(false) }
+    var accountError by remember { mutableStateOf<String?>(null) }
+    var devicesLoading by remember { mutableStateOf(false) }
+    var devicesError by remember { mutableStateOf<String?>(null) }
+    var devices by remember { mutableStateOf(emptyList<AccountDevice>()) }
+    var refreshKey by remember { mutableStateOf(0) }
+    var confirmDeleteAccount by remember { mutableStateOf(false) }
+
+    var currentPasswordInput by remember { mutableStateOf("") }
+    var newPasswordInput by remember { mutableStateOf("") }
+    var confirmPasswordInput by remember { mutableStateOf("") }
+    var passwordBusy by remember { mutableStateOf(false) }
+    var passwordError by remember { mutableStateOf<String?>(null) }
+    var passwordNotice by remember { mutableStateOf<String?>(null) }
+
+    var backendOnline by remember {
+        mutableStateOf(RealtimeHub.isConnected || RealtimeHub.lastEvent != null)
+    }
+
+    LaunchedEffect(RealtimeHub.lastEvent) {
+        val event = RealtimeHub.lastEvent ?: return@LaunchedEffect
+        if (event.type == RealtimeEvent.Type.SessionRevoked) {
+            SyncService.stop()
+            RealtimeHub.stop()
+            backendOnline = false
+            onLoggedOut()
+        } else if (SharedBackendClient.isLoggedIn) {
+            backendOnline = true
+        }
+    }
+
+    fun syncAccountState() {
+        accountEmail = SharedBackendClient.currentUser?.email.orEmpty()
+        currentDeviceId = SharedBackendClient.currentDevice?.id
+        deviceName = SharedBackendClient.currentDevice?.name.orEmpty()
+    }
+
+    /** A [BackendException] still means the server answered, so only network failures are offline. */
+    fun updateBackendStatus(error: Exception? = null) {
+        backendOnline = error == null || error is BackendException
+    }
+
+    fun startBackendServices() {
+        SyncService.start()
+        RealtimeHub.start()
+    }
+
+    fun stopBackendServices() {
+        SyncService.stop()
+        RealtimeHub.stop()
+        RealtimeHub.lastEvent = null
+        backendOnline = false
+    }
+
+    suspend fun resendApnsToken() {
+        val token = AppStorage.getString(APNS_TOKEN_KEY)?.trim().orEmpty()
+        if (token.isEmpty()) return
+        try {
+            SharedBackendClient.registerPushToken(token)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            println("[Profile] registerPushToken failed: ${error.message}")
+        }
+    }
+
+    fun runAccountAction(action: suspend () -> Unit) {
+        if (accountBusy) return
+        scope.launch {
+            accountBusy = true
+            accountError = null
+            try {
+                action()
+                syncAccountState()
+                if (SharedBackendClient.isLoggedIn) {
+                    startBackendServices()
+                    updateBackendStatus()
+                    resendApnsToken()
+                    refreshKey += 1
+                } else {
+                    // Signed out (logout/logout-all/delete): tear the session
+                    // down instead of leaving sync and realtime running.
+                    stopBackendServices()
+                    devices = emptyList()
+                    devicesError = null
+                    onLoggedOut()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                accountError = error.message ?: ""
+                updateBackendStatus(error)
+            } finally {
+                accountBusy = false
+            }
+        }
+    }
+
+    fun submitPasswordChange() {
+        if (passwordBusy) return
+        val current = currentPasswordInput
+        val new = newPasswordInput
+        val validation = when {
+            current.isEmpty() -> "Password lama wajib diisi."
+            new.length < 6 -> "Password baru minimal 6 karakter."
+            new != confirmPasswordInput -> "Konfirmasi password tidak sama."
+            else -> null
+        }
+        if (validation != null) {
+            passwordError = validation
+            passwordNotice = null
+            return
+        }
+        scope.launch {
+            passwordBusy = true
+            passwordError = null
+            passwordNotice = null
+            try {
+                SharedBackendClient.changePassword(current, new)
+                currentPasswordInput = ""
+                newPasswordInput = ""
+                confirmPasswordInput = ""
+                passwordNotice = "Password berhasil diubah."
+                syncAccountState()
+                updateBackendStatus()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                passwordError = error.message ?: ""
+                updateBackendStatus(error)
+            } finally {
+                passwordBusy = false
+            }
+        }
+    }
+
+    // Device list refreshes when an action completes and every 10s while the
+    // page is open, so online/offline presence follows the heartbeat.
+    LaunchedEffect(refreshKey) {
+        if (!SharedBackendClient.isLoggedIn) return@LaunchedEffect
+        if (devices.isEmpty()) devicesLoading = true
+        devicesError = null
+        try {
+            devices = SharedBackendClient.listDevices().mapNotNull { device ->
+                val id = device.id.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                AccountDevice(
+                    id = id,
+                    name = device.name.ifBlank { "Perangkat" },
+                    platform = device.platform,
+                    online = device.online,
+                )
+            }
+            backendOnline = true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            devicesError = error.message ?: ""
+            updateBackendStatus(error)
+        } finally {
+            devicesLoading = false
+        }
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(10_000)
+            refreshKey += 1
+        }
+    }
+
+    Column(
+        modifier
+            .fillMaxSize()
+            .background(CanvasDark)
+            .verticalScroll(rememberScrollState()),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.lg, vertical = Spacing.md),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "‹ Kembali",
+                style = EditorialType.bodySm,
+                color = TextSecondary,
+                modifier = Modifier
+                    .clickable(onClick = onBack)
+                    .padding(vertical = Spacing.xs),
+            )
+        }
+        HorizontalDivider(color = HairlineDark)
+
+        Column(Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.lg)) {
+            Text("AKUN", style = EditorialType.labelBlack, color = TextSecondary)
+            Spacer(Modifier.height(Spacing.xs))
+            Text(
+                text = accountEmail.ifBlank { "Akun tanpa email" },
+                style = EditorialType.headlineMd,
+                color = TextHeadline,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        HorizontalDivider(color = HairlineDark)
+
+        val deviceId = currentDeviceId
+        Column(Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.md)) {
+            Text("Nama perangkat aktif", style = EditorialType.caption, color = TextSecondary)
+            Spacer(Modifier.height(Spacing.xs))
+            AccountTextField(
+                value = deviceName,
+                onValueChange = { deviceName = it },
+                placeholder = "iPhone",
+            )
+            Spacer(Modifier.height(Spacing.md))
+            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                if (deviceId == null) {
+                    DarkPill("Daftarkan perangkat") {
+                        if (!accountBusy) {
+                            runAccountAction {
+                                SharedBackendClient.registerDevice(
+                                    deviceName.trim().ifBlank { "iPhone" },
+                                    DEVICE_PLATFORM,
+                                    supportsTv = true,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    DarkPill("Simpan nama") {
+                        if (!accountBusy) {
+                            val name = deviceName.trim()
+                            if (name.isEmpty()) {
+                                accountError = "Nama perangkat tidak boleh kosong."
+                            } else {
+                                runAccountAction { SharedBackendClient.renameDevice(deviceId, name) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalDivider(color = HairlineDark)
+
+        Column(Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.md)) {
+            Text("PERANGKAT", style = EditorialType.labelBlack, color = TextHeadline)
+            Spacer(Modifier.height(Spacing.sm))
+            if (devicesLoading && devices.isEmpty()) {
+                Text("Memuat perangkat…", style = EditorialType.caption, color = TextSecondary)
+            }
+            val listError = devicesError
+            if (listError != null) {
+                Text(
+                    text = friendlyErrorMessage(listError),
+                    style = EditorialType.caption,
+                    color = LiveRed,
+                )
+            }
+            if (!devicesLoading && listError == null && devices.isEmpty()) {
+                Text(
+                    text = "Belum ada perangkat terdaftar.",
+                    style = EditorialType.caption,
+                    color = TextSecondary,
+                )
+            }
+            devices.forEach { device ->
+                Spacer(Modifier.height(Spacing.sm))
+                val isCurrent = device.id == deviceId
+                AccountDeviceRow(
+                    device = device,
+                    isCurrent = isCurrent,
+                    onLogout = if (isCurrent) null else {
+                        {
+                            if (!accountBusy) {
+                                runAccountAction { SharedBackendClient.logoutDevice(device.id) }
+                            }
+                        }
+                    },
+                )
+            }
+        }
+        HorizontalDivider(color = HairlineDark)
+
+        Column(Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.md)) {
+            Text("UBAH PASSWORD", style = EditorialType.labelBlack, color = TextHeadline)
+            Spacer(Modifier.height(Spacing.sm))
+            AccountTextField(
+                value = currentPasswordInput,
+                onValueChange = { currentPasswordInput = it },
+                placeholder = "Password lama",
+                password = true,
+                keyboardType = KeyboardType.Password,
+            )
+            Spacer(Modifier.height(Spacing.md))
+            AccountTextField(
+                value = newPasswordInput,
+                onValueChange = { newPasswordInput = it },
+                placeholder = "Password baru (min. 6 karakter)",
+                password = true,
+                keyboardType = KeyboardType.Password,
+            )
+            Spacer(Modifier.height(Spacing.md))
+            AccountTextField(
+                value = confirmPasswordInput,
+                onValueChange = { confirmPasswordInput = it },
+                placeholder = "Konfirmasi password baru",
+                password = true,
+                keyboardType = KeyboardType.Password,
+            )
+            Spacer(Modifier.height(Spacing.lg))
+            DarkPill(if (passwordBusy) "Menyimpan…" else "Simpan") {
+                if (!passwordBusy) submitPasswordChange()
+            }
+            if (passwordBusy) {
+                Spacer(Modifier.height(Spacing.md))
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().height(Spacing.xxs),
+                    color = JazeeraOrange,
+                    trackColor = Graphite,
+                )
+            }
+            val changeError = passwordError
+            if (changeError != null) {
+                Spacer(Modifier.height(Spacing.sm))
+                Text(
+                    text = friendlyErrorMessage(changeError),
+                    style = EditorialType.caption,
+                    color = LiveRed,
+                )
+            }
+            val changeNotice = passwordNotice
+            if (changeNotice != null) {
+                Spacer(Modifier.height(Spacing.sm))
+                Text(text = changeNotice, style = EditorialType.caption, color = Success)
+            }
+        }
+        HorizontalDivider(color = HairlineDark)
+
+        SmallSectionLabel("Sesi")
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = Spacing.lg, vertical = Spacing.md),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+        ) {
+            DarkPill("Keluar") {
+                if (!accountBusy) runAccountAction { SharedBackendClient.logout() }
+            }
+            DarkPill("Keluar semua perangkat") {
+                if (!accountBusy) runAccountAction { SharedBackendClient.logoutAll() }
+            }
+            DarkPill("Hapus akun") {
+                if (!accountBusy) confirmDeleteAccount = true
+            }
+        }
+        if (accountBusy) {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth().height(Spacing.xxs),
+                color = JazeeraOrange,
+                trackColor = Graphite,
+            )
+        }
+        val actionError = accountError
+        if (actionError != null) {
+            Text(
+                text = friendlyErrorMessage(actionError),
+                style = EditorialType.caption,
+                color = LiveRed,
+                modifier = Modifier
+                    .padding(horizontal = Spacing.lg)
+                    .padding(bottom = Spacing.md),
+            )
+        }
+        HorizontalDivider(color = HairlineDark)
+
+        BackendStatusRow(online = backendOnline)
+        SettingRow("Server backend", SharedBackendClient.baseUrl)
+        Spacer(Modifier.height(Spacing.huge))
+    }
+
+    if (confirmDeleteAccount) {
+        AlertDialog(
+            onDismissRequest = { if (!accountBusy) confirmDeleteAccount = false },
+            containerColor = SurfaceDark,
+            title = {
+                Text("Hapus akun?", style = EditorialType.headlineSm, color = TextHeadline)
+            },
+            text = {
+                Text(
+                    text = "Akun ${accountEmail.ifBlank { "ini" }} beserta perangkat, riwayat, " +
+                        "dan watchlist di server akan dihapus permanen. Tindakan ini tidak bisa dibatalkan.",
+                    style = EditorialType.bodySm,
+                    color = TextSecondary,
+                )
+            },
+            confirmButton = {
+                Text(
+                    text = "Hapus akun",
+                    style = EditorialType.button,
+                    color = LiveRed,
+                    modifier = Modifier
+                        .clickable {
+                            confirmDeleteAccount = false
+                            runAccountAction { SharedBackendClient.deleteAccount() }
+                        }
+                        .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+                )
+            },
+            dismissButton = {
+                Text(
+                    text = "Batal",
+                    style = EditorialType.button,
+                    color = TextSecondary,
+                    modifier = Modifier
+                        .clickable { confirmDeleteAccount = false }
                         .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
                 )
             },
@@ -468,527 +1098,6 @@ private fun SmallSectionLabel(title: String) {
     }
 }
 
-// ── Akun ─────────────────────────────────────────────────────────────────
-
-/** One row of the account device list, reduced to what this screen shows. */
-private data class AccountDevice(
-    val id: String,
-    val name: String,
-    val platform: String,
-    val online: Boolean,
-)
-
-/** Platform string stored for devices registered by this app. */
-private const val DEVICE_PLATFORM = "ios"
-
-/** APNs token kept by Notifications so it can be re-sent after login. */
-private const val APNS_TOKEN_KEY = "apns_token"
-
-/**
- * Account block: sign in/register while logged out; email, active-device
- * rename, other-device presence and session actions while logged in. It uses
- * the small section label so the screen keeps a single 24sp eyebrow.
- */
-@Composable
-private fun AccountSection() {
-    val scope = rememberCoroutineScope()
-
-    var loggedIn by remember { mutableStateOf(SharedBackendClient.isLoggedIn) }
-    var accountEmail by remember { mutableStateOf(SharedBackendClient.currentUser?.email.orEmpty()) }
-    var currentDeviceId by remember { mutableStateOf(SharedBackendClient.currentDevice?.id) }
-    var deviceName by remember { mutableStateOf(SharedBackendClient.currentDevice?.name.orEmpty()) }
-
-    var emailInput by remember { mutableStateOf("") }
-    var passwordInput by remember { mutableStateOf("") }
-    var authBusy by remember { mutableStateOf(false) }
-    var authError by remember { mutableStateOf<String?>(null) }
-
-    var accountBusy by remember { mutableStateOf(false) }
-    var accountError by remember { mutableStateOf<String?>(null) }
-    var devicesLoading by remember { mutableStateOf(false) }
-    var devicesError by remember { mutableStateOf<String?>(null) }
-    var devices by remember { mutableStateOf(emptyList<AccountDevice>()) }
-    var refreshKey by remember { mutableStateOf(0) }
-    var confirmDeleteAccount by remember { mutableStateOf(false) }
-
-    var currentPasswordInput by remember { mutableStateOf("") }
-    var newPasswordInput by remember { mutableStateOf("") }
-    var confirmPasswordInput by remember { mutableStateOf("") }
-    var passwordBusy by remember { mutableStateOf(false) }
-    var passwordError by remember { mutableStateOf<String?>(null) }
-    var passwordNotice by remember { mutableStateOf<String?>(null) }
-
-    // The indicator follows the last backend call or realtime event; the hub's
-    // socket state is only the initial hint because HTTP can work without WS.
-    var backendOnline by remember {
-        mutableStateOf(
-            SharedBackendClient.isLoggedIn &&
-                (RealtimeHub.isConnected || RealtimeHub.lastEvent != null),
-        )
-    }
-    // Reads the latest realtime event: a `session-revoked` means another device
-    // logged this one out, so the account state is re-synced to the login form.
-    LaunchedEffect(RealtimeHub.lastEvent) {
-        val event = RealtimeHub.lastEvent ?: return@LaunchedEffect
-        if (event.type == RealtimeEvent.Type.SessionRevoked) {
-            loggedIn = SharedBackendClient.isLoggedIn
-            accountEmail = SharedBackendClient.currentUser?.email.orEmpty()
-            currentDeviceId = SharedBackendClient.currentDevice?.id
-            deviceName = SharedBackendClient.currentDevice?.name.orEmpty()
-            devices = emptyList()
-            devicesError = null
-            // The session is already gone; drop the socket and sync now instead
-            // of waiting for the shell's next login poll.
-            SyncService.stop()
-            RealtimeHub.stop()
-            backendOnline = false
-        } else if (SharedBackendClient.isLoggedIn) {
-            backendOnline = true
-        }
-    }
-
-    fun syncAccountState() {
-        loggedIn = SharedBackendClient.isLoggedIn
-        accountEmail = SharedBackendClient.currentUser?.email.orEmpty()
-        currentDeviceId = SharedBackendClient.currentDevice?.id
-        deviceName = SharedBackendClient.currentDevice?.name.orEmpty()
-    }
-
-    /** A [BackendException] still means the server answered, so only network failures are offline. */
-    fun updateBackendStatus(error: Exception? = null) {
-        backendOnline = error == null || error is BackendException
-    }
-
-    fun startBackendServices() {
-        SyncService.start()
-        RealtimeHub.start()
-    }
-
-    fun stopBackendServices() {
-        SyncService.stop()
-        RealtimeHub.stop()
-        RealtimeHub.lastEvent = null
-        backendOnline = false
-    }
-
-    /** The token may have arrived while signed out; after login the device can register it. */
-    suspend fun resendApnsToken() {
-        val token = AppStorage.getString(APNS_TOKEN_KEY)?.trim().orEmpty()
-        if (token.isEmpty()) return
-        try {
-            SharedBackendClient.registerPushToken(token)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            println("[Profile] registerPushToken failed: ${error.message}")
-        }
-    }
-
-    fun submitAuth(register: Boolean) {
-        if (authBusy) return
-        val email = emailInput.trim()
-        if (email.isEmpty() || passwordInput.isEmpty()) {
-            authError = "Email dan password wajib diisi."
-            return
-        }
-        scope.launch {
-            authBusy = true
-            authError = null
-            try {
-                if (register) {
-                    SharedBackendClient.register(email, passwordInput)
-                } else {
-                    SharedBackendClient.login(email, passwordInput)
-                }
-                emailInput = ""
-                passwordInput = ""
-                syncAccountState()
-                updateBackendStatus()
-                // The app shell starts both services once at launch; a login from
-                // here must connect the freshly-created session right away.
-                startBackendServices()
-                resendApnsToken()
-                refreshKey += 1
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                authError = error.message ?: ""
-                updateBackendStatus(error)
-            } finally {
-                authBusy = false
-            }
-        }
-    }
-
-    fun runAccountAction(action: suspend () -> Unit) {
-        if (accountBusy) return
-        scope.launch {
-            accountBusy = true
-            accountError = null
-            try {
-                action()
-                syncAccountState()
-                if (SharedBackendClient.isLoggedIn) {
-                    startBackendServices()
-                    updateBackendStatus()
-                } else {
-                    // Signed out (logout/logout-all/delete): tear the session
-                    // down instead of leaving sync and realtime running.
-                    stopBackendServices()
-                    devices = emptyList()
-                    devicesError = null
-                }
-                refreshKey += 1
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                accountError = error.message ?: ""
-                updateBackendStatus(error)
-            } finally {
-                accountBusy = false
-            }
-        }
-    }
-
-    fun submitPasswordChange() {
-        if (passwordBusy) return
-        val current = currentPasswordInput
-        val new = newPasswordInput
-        val validation = when {
-            current.isEmpty() -> "Password lama wajib diisi."
-            new.length < 6 -> "Password baru minimal 6 karakter."
-            new != confirmPasswordInput -> "Konfirmasi password tidak sama."
-            else -> null
-        }
-        if (validation != null) {
-            passwordError = validation
-            passwordNotice = null
-            return
-        }
-        scope.launch {
-            passwordBusy = true
-            passwordError = null
-            passwordNotice = null
-            try {
-                SharedBackendClient.changePassword(current, new)
-                currentPasswordInput = ""
-                newPasswordInput = ""
-                confirmPasswordInput = ""
-                passwordNotice = "Password berhasil diubah."
-                syncAccountState()
-                updateBackendStatus()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                passwordError = error.message ?: ""
-                updateBackendStatus(error)
-            } finally {
-                passwordBusy = false
-            }
-        }
-    }
-
-    LaunchedEffect(loggedIn, refreshKey) {
-        if (!loggedIn) {
-            devices = emptyList()
-            devicesError = null
-            devicesLoading = false
-            return@LaunchedEffect
-        }
-        devicesLoading = true
-        devicesError = null
-        try {
-            devices = SharedBackendClient.listDevices().mapNotNull { device ->
-                val id = device.id.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                AccountDevice(
-                    id = id,
-                    name = device.name.ifBlank { "Perangkat" },
-                    platform = device.platform,
-                    online = device.online,
-                )
-            }
-            updateBackendStatus()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            devicesError = error.message ?: ""
-            updateBackendStatus(error)
-        } finally {
-            devicesLoading = false
-        }
-    }
-
-    SmallSectionLabel("Akun")
-    if (!loggedIn) {
-        Column(Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.md)) {
-            Text(
-                text = "Masuk untuk menyinkronkan riwayat, watchlist, dan perangkat.",
-                style = EditorialType.bodySm,
-                color = TextSecondary,
-            )
-            Spacer(Modifier.height(Spacing.lg))
-            AccountTextField(
-                value = emailInput,
-                onValueChange = { emailInput = it },
-                placeholder = "Email",
-                keyboardType = KeyboardType.Email,
-            )
-            Spacer(Modifier.height(Spacing.md))
-            AccountTextField(
-                value = passwordInput,
-                onValueChange = { passwordInput = it },
-                placeholder = "Password",
-                password = true,
-                keyboardType = KeyboardType.Password,
-            )
-            Spacer(Modifier.height(Spacing.lg))
-            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                DarkPill(if (authBusy) "Memproses…" else "Masuk") {
-                    if (!authBusy) submitAuth(register = false)
-                }
-                DarkPill("Daftar") {
-                    if (!authBusy) submitAuth(register = true)
-                }
-            }
-            if (authBusy) {
-                Spacer(Modifier.height(Spacing.md))
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth().height(Spacing.xxs),
-                    color = JazeeraOrange,
-                    trackColor = Graphite,
-                )
-            }
-            val error = authError
-            if (error != null) {
-                Spacer(Modifier.height(Spacing.sm))
-                Text(
-                    text = friendlyErrorMessage(error),
-                    style = EditorialType.caption,
-                    color = LiveRed,
-                )
-            }
-        }
-        HorizontalDivider(color = HairlineDark)
-    } else {
-        val deviceId = currentDeviceId
-        Column(Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.md)) {
-            Text("Masuk sebagai", style = EditorialType.caption, color = TextSecondary)
-            Spacer(Modifier.height(Spacing.xxs))
-            Text(
-                text = accountEmail.ifBlank { "Akun tanpa email" },
-                style = EditorialType.headlineSm,
-                color = TextHeadline,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(Spacing.lg))
-            Text("Nama perangkat aktif", style = EditorialType.caption, color = TextSecondary)
-            Spacer(Modifier.height(Spacing.xs))
-            AccountTextField(
-                value = deviceName,
-                onValueChange = { deviceName = it },
-                placeholder = "iPhone",
-            )
-            Spacer(Modifier.height(Spacing.md))
-            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                if (deviceId == null) {
-                    DarkPill("Daftarkan perangkat") {
-                        if (!accountBusy) {
-                            runAccountAction {
-                                SharedBackendClient.registerDevice(
-                                    deviceName.trim().ifBlank { "iPhone" },
-                                    DEVICE_PLATFORM,
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    DarkPill("Simpan nama") {
-                        if (!accountBusy) {
-                            val name = deviceName.trim()
-                            if (name.isEmpty()) {
-                                accountError = "Nama perangkat tidak boleh kosong."
-                            } else {
-                                runAccountAction { SharedBackendClient.renameDevice(deviceId, name) }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        HorizontalDivider(color = HairlineDark)
-
-        Column(Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.md)) {
-            Text("PERANGKAT LAIN", style = EditorialType.labelBlack, color = TextHeadline)
-            Spacer(Modifier.height(Spacing.sm))
-            if (devicesLoading) {
-                Text("Memuat perangkat…", style = EditorialType.caption, color = TextSecondary)
-            }
-            val listError = devicesError
-            if (listError != null) {
-                Text(
-                    text = friendlyErrorMessage(listError),
-                    style = EditorialType.caption,
-                    color = LiveRed,
-                )
-            }
-            val others = devices.filter { it.id != deviceId }
-            if (!devicesLoading && listError == null && others.isEmpty()) {
-                Text(
-                    text = "Tidak ada perangkat lain.",
-                    style = EditorialType.caption,
-                    color = TextSecondary,
-                )
-            }
-            others.forEach { device ->
-                Spacer(Modifier.height(Spacing.sm))
-                AccountDeviceRow(device) {
-                    if (!accountBusy) {
-                        runAccountAction { SharedBackendClient.logoutDevice(device.id) }
-                    }
-                }
-            }
-        }
-        HorizontalDivider(color = HairlineDark)
-
-        Column(Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.md)) {
-            Text("UBAH PASSWORD", style = EditorialType.labelBlack, color = TextHeadline)
-            Spacer(Modifier.height(Spacing.sm))
-            AccountTextField(
-                value = currentPasswordInput,
-                onValueChange = { currentPasswordInput = it },
-                placeholder = "Password lama",
-                password = true,
-                keyboardType = KeyboardType.Password,
-            )
-            Spacer(Modifier.height(Spacing.md))
-            AccountTextField(
-                value = newPasswordInput,
-                onValueChange = { newPasswordInput = it },
-                placeholder = "Password baru (min. 6 karakter)",
-                password = true,
-                keyboardType = KeyboardType.Password,
-            )
-            Spacer(Modifier.height(Spacing.md))
-            AccountTextField(
-                value = confirmPasswordInput,
-                onValueChange = { confirmPasswordInput = it },
-                placeholder = "Konfirmasi password baru",
-                password = true,
-                keyboardType = KeyboardType.Password,
-            )
-            Spacer(Modifier.height(Spacing.lg))
-            DarkPill(if (passwordBusy) "Menyimpan…" else "Simpan") {
-                if (!passwordBusy) submitPasswordChange()
-            }
-            if (passwordBusy) {
-                Spacer(Modifier.height(Spacing.md))
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth().height(Spacing.xxs),
-                    color = JazeeraOrange,
-                    trackColor = Graphite,
-                )
-            }
-            val changeError = passwordError
-            if (changeError != null) {
-                Spacer(Modifier.height(Spacing.sm))
-                Text(
-                    text = friendlyErrorMessage(changeError),
-                    style = EditorialType.caption,
-                    color = LiveRed,
-                )
-            }
-            val changeNotice = passwordNotice
-            if (changeNotice != null) {
-                Spacer(Modifier.height(Spacing.sm))
-                Text(text = changeNotice, style = EditorialType.caption, color = Success)
-            }
-        }
-        HorizontalDivider(color = HairlineDark)
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = Spacing.lg, vertical = Spacing.md),
-            horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
-        ) {
-            DarkPill("Keluar") {
-                if (!accountBusy) runAccountAction { SharedBackendClient.logout() }
-            }
-            DarkPill("Keluar semua perangkat") {
-                if (!accountBusy) runAccountAction { SharedBackendClient.logoutAll() }
-            }
-            DarkPill("Hapus akun") {
-                if (!accountBusy) confirmDeleteAccount = true
-            }
-        }
-        if (accountBusy) {
-            LinearProgressIndicator(
-                modifier = Modifier.fillMaxWidth().height(Spacing.xxs),
-                color = JazeeraOrange,
-                trackColor = Graphite,
-            )
-        }
-        val actionError = accountError
-        if (actionError != null) {
-            Text(
-                text = friendlyErrorMessage(actionError),
-                style = EditorialType.caption,
-                color = LiveRed,
-                modifier = Modifier
-                    .padding(horizontal = Spacing.lg)
-                    .padding(bottom = Spacing.md),
-            )
-        }
-        HorizontalDivider(color = HairlineDark)
-    }
-
-    BackendStatusRow(online = backendOnline)
-    SettingRow("Server backend", SharedBackendClient.baseUrl)
-
-    if (confirmDeleteAccount) {
-        AlertDialog(
-            onDismissRequest = { if (!accountBusy) confirmDeleteAccount = false },
-            containerColor = SurfaceDark,
-            title = {
-                Text("Hapus akun?", style = EditorialType.headlineSm, color = TextHeadline)
-            },
-            text = {
-                Text(
-                    text = "Akun ${accountEmail.ifBlank { "ini" }} beserta perangkat, riwayat, " +
-                        "dan watchlist di server akan dihapus permanen. Tindakan ini tidak bisa dibatalkan.",
-                    style = EditorialType.bodySm,
-                    color = TextSecondary,
-                )
-            },
-            confirmButton = {
-                Text(
-                    text = "Hapus akun",
-                    style = EditorialType.button,
-                    color = LiveRed,
-                    modifier = Modifier
-                        .clickable {
-                            confirmDeleteAccount = false
-                            runAccountAction { SharedBackendClient.deleteAccount() }
-                        }
-                        .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
-                )
-            },
-            dismissButton = {
-                Text(
-                    text = "Batal",
-                    style = EditorialType.button,
-                    color = TextSecondary,
-                    modifier = Modifier
-                        .clickable { confirmDeleteAccount = false }
-                        .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
-                )
-            },
-        )
-    }
-}
-
 /**
  * Version notice from the backend. iOS cannot install updates by itself, so a
  * [AppUpdateInfo.latestVersion] different from [CURRENT_APP_VERSION] is only
@@ -1056,9 +1165,13 @@ private fun BackendStatusRow(online: Boolean) {
     }
 }
 
-/** Name + online/offline presence for one other device, with a logout action. */
+/** Name + online/offline presence for one device; other devices can be signed out. */
 @Composable
-private fun AccountDeviceRow(device: AccountDevice, onLogout: () -> Unit) {
+private fun AccountDeviceRow(
+    device: AccountDevice,
+    isCurrent: Boolean,
+    onLogout: (() -> Unit)?,
+) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = Spacing.xs),
         verticalAlignment = Alignment.CenterVertically,
@@ -1069,35 +1182,38 @@ private fun AccountDeviceRow(device: AccountDevice, onLogout: () -> Unit) {
                 .background(if (device.online) Success else Slate, CircleShape),
         )
         Spacer(Modifier.width(Spacing.sm))
-        Text(
-            text = device.name.ifBlank { "Perangkat" },
-            style = EditorialType.bodySm,
-            color = TextHeadline,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        Spacer(Modifier.width(Spacing.sm))
-        Text(
-            text = buildString {
-                if (device.platform.isNotBlank()) {
-                    append(device.platform)
-                    append(" · ")
-                }
-                append(if (device.online) "Online" else "Offline")
-            },
-            style = EditorialType.caption,
-            color = if (device.online) Success else TextSecondary,
-        )
-        Spacer(Modifier.width(Spacing.md))
-        Text(
-            text = "Keluar",
-            style = EditorialType.button,
-            color = LiveRed,
-            modifier = Modifier
-                .clickable(onClick = onLogout)
-                .padding(horizontal = Spacing.xs, vertical = Spacing.xxs),
-        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = device.name.ifBlank { "Perangkat" },
+                style = EditorialType.bodySm,
+                color = TextHeadline,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = buildString {
+                    if (isCurrent) append("Perangkat ini · ")
+                    if (device.platform.isNotBlank()) {
+                        append(device.platform)
+                        append(" · ")
+                    }
+                    append(if (device.online) "Online" else "Offline")
+                },
+                style = EditorialType.caption,
+                color = if (device.online) Success else TextSecondary,
+            )
+        }
+        if (onLogout != null) {
+            Spacer(Modifier.width(Spacing.md))
+            Text(
+                text = "Keluar",
+                style = EditorialType.button,
+                color = LiveRed,
+                modifier = Modifier
+                    .clickable(onClick = onLogout)
+                    .padding(horizontal = Spacing.xs, vertical = Spacing.xxs),
+            )
+        }
     }
 }
 

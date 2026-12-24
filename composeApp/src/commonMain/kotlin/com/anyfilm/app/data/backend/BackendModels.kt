@@ -7,9 +7,18 @@ import kotlinx.serialization.json.JsonObject
 @Serializable
 data class BackendUser(val id: String, val email: String, val createdAt: Long = 0)
 
-/** A device owned by the account; [online] comes from the backend WebSocket hub. */
+/**
+ * A device owned by the account; [online] comes from the backend presence hub
+ * (10s heartbeat) and [supportsTv] marks it as eligible for session handoff.
+ */
 @Serializable
-data class BackendDevice(val id: String, val name: String, val platform: String, val online: Boolean = false)
+data class BackendDevice(
+    val id: String,
+    val name: String,
+    val platform: String,
+    val online: Boolean = false,
+    val supportsTv: Boolean = true,
+)
 
 /** Result of a successful login/register: the user plus the two tokens. */
 data class BackendSession(val user: BackendUser, val accessToken: String, val refreshToken: String)

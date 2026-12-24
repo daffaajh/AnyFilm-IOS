@@ -62,6 +62,8 @@ class BackendException(
     message: String,
     /** Set on 409 device_busy: the device currently holding the stream. */
     val activeDeviceId: String? = null,
+    /** Set on 409 device_busy: name of the device currently holding the stream. */
+    val activeDeviceName: String = "",
 ) : Exception(message)
 
 /**
@@ -200,10 +202,15 @@ class BackendClient {
         return BackendJson.decodeFromString(ListSerializer(BackendDevice.serializer()), response.bodyAsText())
     }
 
-    suspend fun registerDevice(name: String, platform: String = "ios"): BackendDevice {
+    suspend fun registerDevice(
+        name: String,
+        platform: String = "ios",
+        supportsTv: Boolean = true,
+    ): BackendDevice {
         val response = call(HttpMethod.Post, "/v1/devices", buildJsonObject {
             put("name", name)
             put("platform", platform)
+            put("supportsTv", supportsTv)
         })
         return saveDevice(BackendJson.decodeFromString(BackendDevice.serializer(), response.bodyAsText()))
     }
@@ -357,13 +364,22 @@ class BackendClient {
         return BackendJson.decodeFromString(PlaybackSession.serializer(), text)
     }
 
-    suspend fun handoffTo(targetDeviceId: String, title: String, positionMs: Long): PlaybackSession {
+    suspend fun handoffTo(
+        targetDeviceId: String,
+        title: String,
+        positionMs: Long,
+        posterUrl: String = "",
+        durationMs: Long = 0L,
+    ): PlaybackSession {
         val deviceId = requireDeviceId()
         val response = call(HttpMethod.Post, "/v1/playback/handoff", buildJsonObject {
             put("deviceId", deviceId)
             put("targetDeviceId", targetDeviceId)
-            put("title", title)
-            put("positionMs", positionMs)
+            // Server caps: title 200, posterUrl 500 characters.
+            put("title", title.take(200))
+            put("posterUrl", posterUrl.take(500))
+            put("positionMs", positionMs.coerceAtLeast(0L))
+            put("durationMs", durationMs.coerceAtLeast(0L))
         })
         val result = BackendJson.decodeFromString(HandoffResponse.serializer(), response.bodyAsText())
         return result.session
@@ -541,6 +557,7 @@ class BackendClient {
             message = (root?.get("message") as? JsonPrimitive)?.contentOrNull
                 ?: "Permintaan gagal (${status.value})",
             activeDeviceId = (root?.get("activeDeviceId") as? JsonPrimitive)?.contentOrNull,
+            activeDeviceName = (root?.get("activeDeviceName") as? JsonPrimitive)?.contentOrNull.orEmpty(),
         )
     }
 
