@@ -14,11 +14,6 @@ on:
       - '.gitignore'
       - 'LICENSE'
   workflow_dispatch:
-  schedule:
-    # Temporary retry loop while macOS runners are scarce: a queued macOS job
-    # is cancelled after 15 minutes without a runner, so retry every 30 min.
-    # Remove this schedule once a run has produced the IPA.
-    - cron: '*/30 * * * *'
 
 jobs:
   build-ipa:
