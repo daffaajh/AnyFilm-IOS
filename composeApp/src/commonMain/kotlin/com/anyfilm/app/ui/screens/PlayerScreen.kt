@@ -27,6 +27,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -43,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
 import com.anyfilm.app.PlayerPrefs
 import com.anyfilm.app.VideoPlayer
@@ -68,6 +70,7 @@ import com.anyfilm.app.data.provider.MovieBoxDub
 import com.anyfilm.app.data.provider.MovieBoxSubtitle
 import com.anyfilm.app.data.provider.PlayStream
 import com.anyfilm.app.data.provider.SharedMovieBoxClient
+import com.anyfilm.app.data.provider.parseSeasons
 import com.anyfilm.app.data.provider.SharedMovieBoxWebClient
 import com.anyfilm.app.data.provider.autoStream
 import com.anyfilm.app.data.provider.dedupeSubtitles
@@ -99,6 +102,7 @@ import com.anyfilm.app.toggle
 import com.anyfilm.app.ui.components.ChoicePill
 import com.anyfilm.app.ui.components.DarkPill
 import com.anyfilm.app.ui.components.ErrorBlock
+import com.anyfilm.app.ui.components.PairingDialog
 import com.anyfilm.app.ui.components.SectionEyebrow
 import com.anyfilm.app.ui.components.friendlyErrorMessage
 import kotlinx.coroutines.CancellationException
@@ -139,6 +143,7 @@ fun PlayerScreen(
     val historyId = request.subjectId ?: request.streamUrl
     var currentSe by remember(request) { mutableStateOf(request.se) }
     var currentEp by remember(request) { mutableStateOf(request.ep) }
+    var episodeNumbers by remember(request) { mutableStateOf(request.episodeNumbers) }
     var autoNext by remember(request) { mutableStateOf(true) }
     var pendingSeekMs by remember(request) {
         mutableStateOf(WatchHistory.resumeFor(historyId, currentSe, currentEp)?.positionMs ?: 0L)
@@ -151,7 +156,8 @@ fun PlayerScreen(
     var speed by remember { mutableStateOf(PlayerPrefs.loadSpeed()) }
     var locked by remember(request) { mutableStateOf(false) }
     var subtitleOffsetMs by remember(request) { mutableStateOf(0L) }
-    var showEpisodes by remember(request) { mutableStateOf(false) }
+    var showEpisodes by remember(request) { mutableStateOf(episodeNumbers.isNotEmpty()) }
+    var playbackSettingsOpen by remember(request) { mutableStateOf(false) }
     val episodeListState = rememberLazyListState()
     val cellular = remember { isCellularNetwork() }
     val scope = rememberCoroutineScope()
@@ -170,8 +176,20 @@ fun PlayerScreen(
     var pickerError by remember(request) { mutableStateOf<String?>(null) }
     var switchBusy by remember(request) { mutableStateOf(false) }
     var switchError by remember(request) { mutableStateOf<String?>(null) }
+    // --- Pairing TV State ---
+    var pairingDialogOpen by remember(request) { mutableStateOf(false) }
+    var pairingCode by remember(request) { mutableStateOf("") }
+    var pairingStatus by remember(request) { mutableStateOf<String?>(null) }
+    var pairingProgress by remember(request) { mutableStateOf(0) }
+    var isPairing by remember(request) { mutableStateOf(false) }
+    var pairedDeviceName by remember(request) { mutableStateOf<String?>(null) }
     // Only realtime events newer than the moment this player opened count.
     val playerOpenSeq = remember(request) { RealtimeHub.lastEvent?.seq ?: 0L }
+
+    // Keep playback hard-stopped for as long as the conflict card is visible.
+    LaunchedEffect(busyDeviceName) {
+        if (busyDeviceName != null) controller.stop()
+    }
 
     /** Pauses and pops this player exactly once (conflict, handoff, takeover exit). */
     fun leavePlayer() {
@@ -183,10 +201,11 @@ fun PlayerScreen(
 
     val se = if (request.isSeries) currentSe else 0
     val ep = if (request.isSeries) currentEp else 0
-    val nextEpisode = request.episodeNumbers.filter { it > currentEp }.minOrNull()
-    val prevEpisode = request.episodeNumbers.filter { it < currentEp }.maxOrNull()
-    // Duration stays 0 until the item is ready: that is the buffering signal.
-    val buffering = controller.state.durationMs <= 0 && controller.state.errorMessage == null
+    val nextEpisode = episodeNumbers.filter { it > currentEp }.minOrNull()
+    val prevEpisode = episodeNumbers.filter { it < currentEp }.maxOrNull()
+    // Real buffering state from the native player (duration may be indefinite on HLS).
+    val buffering = controller.state.isBuffering && controller.state.errorMessage == null
+
 
     // Resolve streams and subtitle tracks for the active subject/resource.
     LaunchedEffect(activeSubjectId, currentSe, currentEp, reload) {
@@ -198,9 +217,9 @@ fun PlayerScreen(
             val client = SharedMovieBoxClient
             var rid = activeResourceId
             var ex: MovieBoxDetailExtras? = null
-            if (rid == null) {
+            if (rid == null || dubs.isEmpty()) {
                 ex = client.detailExtras(subjectId)
-                rid = ex.resourceId
+                if (rid == null) rid = ex.resourceId
                 dubs = mergeDubOptions(dubs, ex.dubs)
             }
             if (rid == null) {
@@ -308,6 +327,50 @@ fun PlayerScreen(
         }
     }
 
+    // Stale signed URLs saved by "Lanjutkan menonton" can fail; recover by
+    // resolving the title from the provider once.
+    var recoveredResume by remember(request) { mutableStateOf(false) }
+    LaunchedEffect(controller.state.errorMessage, streamUrl) {
+        val error = controller.state.errorMessage ?: return@LaunchedEffect
+        if (recoveredResume || activeSubjectId != null || request.title.isBlank()) return@LaunchedEffect
+        if (error.contains("404", ignoreCase = true) || error.contains("403", ignoreCase = true) ||
+            error.contains("server", ignoreCase = true) || error.contains("tidak", ignoreCase = true)
+        ) {
+            recoveredResume = true
+            try {
+                val match = SharedMovieBoxClient.searchMovies(request.title)
+                    .firstOrNull { it.title.equals(request.title, ignoreCase = true) }
+                    ?: SharedMovieBoxClient.searchMovies(request.title).firstOrNull()
+                if (match != null) {
+                    activeSubjectId = match.id
+                    activeResourceId = null
+                    streamUrl = ""
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep the original error message.
+            }
+        }
+    }
+
+    // "Lanjutkan menonton" / handoff / downloads may not carry episodeNumbers.
+    // Resolve them from the provider so the episode list always shows for series.
+    LaunchedEffect(request.isSeries, activeSubjectId, currentSe, episodeNumbers) {
+        if (!request.isSeries || episodeNumbers.isNotEmpty()) return@LaunchedEffect
+        val sid = activeSubjectId ?: return@LaunchedEffect
+        try {
+            val parsed = parseSeasons(SharedMovieBoxClient.seasonInfo(sid))
+            val maxEp = parsed.firstOrNull { it.se == currentSe }?.maxEp
+                ?: parsed.firstOrNull()?.maxEp ?: 0
+            if (maxEp > 0) episodeNumbers = (1..maxEp).toList()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Leave list empty if the provider cannot resolve seasons.
+        }
+    }
+
     // Some streams decode audio but no video: advance to the next candidate.
     LaunchedEffect(controller.state.videoSize) {
         if (controller.state.videoSize != "audio-only") return@LaunchedEffect
@@ -349,7 +412,7 @@ fun PlayerScreen(
     // Opening the episode list should land on the episode being played.
     LaunchedEffect(showEpisodes) {
         if (!showEpisodes) return@LaunchedEffect
-        val index = request.episodeNumbers.indexOf(currentEp)
+        val index = episodeNumbers.indexOf(currentEp)
         if (index >= 0) episodeListState.scrollToItem(index)
     }
 
@@ -426,6 +489,27 @@ fun PlayerScreen(
         status = "Mencoba stream ${next.label}…"
     }
 
+    // Watchdog: if playback stays buffered for 12s, hop to the next stream or reload
+    // so a stalled stream never leaves the spinner stuck forever.
+    LaunchedEffect(streamUrl, reload) {
+        var stuckMs = 0L
+        var attempts = 0
+        while (attempts < 2) {
+            delay(1_000L)
+            if (controller.state.isBuffering && controller.state.errorMessage == null) {
+                stuckMs += 1_000L
+                if (stuckMs >= 12_000L) {
+                    attempts++
+                    stuckMs = 0L
+                    tryNextStream()
+                    break
+                }
+            } else {
+                stuckMs = 0L
+            }
+        }
+    }
+
     LaunchedEffect(currentEp) { autoNext = true }
 
     // Auto-next a couple of seconds before the episode ends.
@@ -434,7 +518,7 @@ fun PlayerScreen(
             .collect { (position, duration) ->
                 if (!autoNext || duration <= 0) return@collect
                 if (position >= duration - 2_000) {
-                    val next = request.episodeNumbers.filter { it > currentEp }.minOrNull() ?: return@collect
+                    val next = episodeNumbers.filter { it > currentEp }.minOrNull() ?: return@collect
                     goToEpisode(next)
                 }
             }
@@ -478,9 +562,9 @@ fun PlayerScreen(
                 busyDeviceName = busyError?.activeDeviceName?.takeIf { it.isNotBlank() }
                     ?: activeDeviceName(message)
                 handoffError = null
-                // The account is already watching elsewhere: do not keep
-                // playing locally while the conflict card is shown.
-                controller.pause()
+                // The account is already watching elsewhere (any title): hard-stop
+                // local playback so two devices can never stream at the same time.
+                controller.stop()
             }
             logBackendFailure("start", e)
         }
@@ -709,6 +793,94 @@ fun PlayerScreen(
                     }
                 }
             }
+            // Overlay controls when visible (single-tap to toggle).
+            if (controller.state.controlsVisible) {
+                // Top-right: Settings + Cast.
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(Spacing.sm),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                ) {
+                    IconButton(onClick = { playbackSettingsOpen = true }, modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.65f)).size(40.dp)) {
+                        Text("⚙", style = EditorialType.headlineSm, color = Color.White)
+                    }
+                    IconButton(onClick = { openDevicePicker() }, modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.65f)).size(40.dp)) {
+                        Text("⇄", style = EditorialType.headlineSm, color = Color.White)
+                    }
+                    IconButton(
+                        onClick = {
+                            pairingStatus = null
+                            pairingProgress = 0
+                            pairedDeviceName = null
+                            isPairing = true
+                            pairingDialogOpen = true
+                        },
+                        modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.65f)).size(40.dp),
+                    ) {
+                        Text("QR", style = EditorialType.caption, color = Color.White)
+                    }
+                }
+                // Compact transport bar over the video.
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.65f))
+                        .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = { controller.seekBy(-10_000L) }, modifier = Modifier.size(40.dp)) {
+                        Text("-10", style = EditorialType.caption, color = Color.White)
+                    }
+                    IconButton(onClick = { controller.toggle() }, modifier = Modifier.size(40.dp)) {
+                        Text(
+                            text = if (controller.state.isPlaying) "⏸" else "▶",
+                            style = EditorialType.headlineSm,
+                            color = Color.White,
+                        )
+                    }
+                    IconButton(onClick = { controller.seekBy(10_000L) }, modifier = Modifier.size(40.dp)) {
+                        Text("+10", style = EditorialType.caption, color = Color.White)
+                    }
+                    val duration = controller.state.durationMs
+                    Text(
+                        text = "${formatTime(controller.state.positionMs)} / ${formatTime(duration)}",
+                        style = EditorialType.caption,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = Spacing.xs),
+                    )
+                    if (duration > 0) {
+                        val fraction = (controller.state.positionMs.toFloat() / duration).coerceIn(0f, 1f)
+                        var barWidthPx by remember { mutableStateOf(1f) }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(20.dp)
+                                .padding(horizontal = Spacing.xs)
+                                .onGloballyPositioned { barWidthPx = it.size.width.toFloat().coerceAtLeast(1f) },
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.30f)),
+                            )
+                            Box(
+                                Modifier
+                                    .fillMaxWidth(fraction)
+                                    .height(3.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White),
+                            )
+                        }
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
         }
 
         Column(
@@ -884,14 +1056,14 @@ fun PlayerScreen(
                 if (inIntro && introEnd != null) {
                     item { DarkPill("Lewati intro") { controller.seekTo(introEnd * 1000L) } }
                 }
-                if (request.episodeNumbers.isNotEmpty()) {
+                if (episodeNumbers.isNotEmpty()) {
                     item {
                         ChoicePill("Episode", selected = showEpisodes) { showEpisodes = !showEpisodes }
                     }
                 }
             }
 
-            if (showEpisodes && request.episodeNumbers.isNotEmpty()) {
+            if (showEpisodes && episodeNumbers.isNotEmpty()) {
                 Spacer(Modifier.height(Spacing.md))
                 SectionEyebrow("Daftar episode")
                 Spacer(Modifier.height(Spacing.xs))
@@ -899,7 +1071,7 @@ fun PlayerScreen(
                     state = episodeListState,
                     modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp),
                 ) {
-                    items(request.episodeNumbers) { number ->
+                    items(episodeNumbers) { number ->
                         EpisodeRow(number = number, current = number == currentEp) {
                             goToEpisode(number)
                         }
@@ -1079,9 +1251,9 @@ fun PlayerScreen(
                 DarkPill("Reset") { subtitleOffsetMs = 0 }
             }
 
-            if (dubs.size > 1) {
+            if (dubs.isNotEmpty()) {
                 Spacer(Modifier.height(Spacing.lg))
-                SectionEyebrow("Audio")
+                SectionEyebrow("Audio / Dubbing")
                 Spacer(Modifier.height(Spacing.md))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                     items(dubs, key = { it.subjectId }) { dub ->
@@ -1099,10 +1271,35 @@ fun PlayerScreen(
                 }
             }
 
+            pairedDeviceName?.takeIf { it.isNotBlank() }?.let { name ->
+                Spacer(Modifier.height(Spacing.sm))
+                Text(
+                    text = "TV terhubung: $name",
+                    style = EditorialType.caption,
+                    color = TextSecondary,
+                )
+            }
             Spacer(Modifier.height(Spacing.xl))
             DarkPill("Back to detail") { onBack() }
             Spacer(Modifier.height(Spacing.huge))
             }
+        }
+
+        if (pairingDialogOpen) {
+            PairingDialog(
+                isTv = false,
+                onDismiss = {
+                    pairingDialogOpen = false
+                    isPairing = false
+                },
+                onPaired = { name ->
+                    pairedDeviceName = name
+                    pairingStatus = "done"
+                    pairingProgress = 100
+                    isPairing = false
+                    pairingDialogOpen = false
+                },
+            )
         }
 
         if (pickerOpen) {

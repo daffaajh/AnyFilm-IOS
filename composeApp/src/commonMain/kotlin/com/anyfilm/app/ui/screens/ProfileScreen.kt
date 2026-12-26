@@ -74,6 +74,7 @@ import com.anyfilm.app.theme.TextHeadline
 import com.anyfilm.app.theme.TextSecondary
 import com.anyfilm.app.ui.components.ChoicePill
 import com.anyfilm.app.ui.components.DarkPill
+import com.anyfilm.app.ui.components.PairingDialog
 import com.anyfilm.app.ui.components.friendlyErrorMessage
 import com.anyfilm.app.ui.formatBytes
 import kotlinx.coroutines.CancellationException
@@ -564,6 +565,7 @@ private fun AccountScreen(
     var devices by remember { mutableStateOf(emptyList<AccountDevice>()) }
     var refreshKey by remember { mutableStateOf(0) }
     var confirmDeleteAccount by remember { mutableStateOf(false) }
+    var pairingOpen by remember { mutableStateOf(false) }
 
     var currentPasswordInput by remember { mutableStateOf("") }
     var newPasswordInput by remember { mutableStateOf("") }
@@ -778,7 +780,8 @@ private fun AccountScreen(
                                 SharedBackendClient.registerDevice(
                                     deviceName.trim().ifBlank { "iPhone" },
                                     DEVICE_PLATFORM,
-                                    supportsTv = true,
+                                    // This is the phone app ("mobile"); TV is a separate device.
+                                    supportsTv = false,
                                 )
                             }
                         }
@@ -835,6 +838,14 @@ private fun AccountScreen(
                     },
                 )
             }
+            Spacer(Modifier.height(Spacing.md))
+            DarkPill("Pairing ke TV") { pairingOpen = true }
+            Spacer(Modifier.height(Spacing.xxs))
+            Text(
+                text = "Hubungkan TV baru ke akun ini dengan kode dari layar TV.",
+                style = EditorialType.caption,
+                color = TextSecondary,
+            )
         }
         HorizontalDivider(color = HairlineDark)
 
@@ -934,6 +945,17 @@ private fun AccountScreen(
         BackendStatusRow(online = backendOnline)
         SettingRow("Server backend", SharedBackendClient.baseUrl)
         Spacer(Modifier.height(Spacing.huge))
+    }
+
+    if (pairingOpen) {
+        PairingDialog(
+            isTv = false,
+            onDismiss = { pairingOpen = false },
+            onPaired = {
+                pairingOpen = false
+                refreshKey += 1
+            },
+        )
     }
 
     if (confirmDeleteAccount) {

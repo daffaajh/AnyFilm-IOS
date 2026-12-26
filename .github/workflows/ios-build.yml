@@ -15,6 +15,9 @@ on:
       - 'LICENSE'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-ipa:
     # IPA + simulator smoke test share ONE macOS job on purpose: the separate
@@ -79,6 +82,18 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
           if [ -f "$APP/AppIcon60x60@2x.png" ]; then echo "app icon: OK"; else echo "app icon: MISSING"; exit 1; fi
           unzip -l build/AnyFilm-unsigned.ipa | head -30
+
+      - name: Publish IPA to GitHub Release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="ios-build-${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" build/AnyFilm-unsigned.ipa \
+            --title "AnyFilm iOS build ${GITHUB_RUN_NUMBER}" \
+            --notes "Auto-built from ${GITHUB_SHA}." \
+            --latest
 
       - name: Free disk space before upload
         run: |

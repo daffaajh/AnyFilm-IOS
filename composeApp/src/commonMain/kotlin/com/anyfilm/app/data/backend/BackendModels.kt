@@ -17,7 +17,7 @@ data class BackendDevice(
     val name: String,
     val platform: String,
     val online: Boolean = false,
-    val supportsTv: Boolean = true,
+    val supportsTv: Boolean = false,
 )
 
 /** Result of a successful login/register: the user plus the two tokens. */

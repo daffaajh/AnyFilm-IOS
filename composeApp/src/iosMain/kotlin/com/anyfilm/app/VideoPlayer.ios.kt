@@ -119,6 +119,10 @@ private class IosPlayerController(
         if (url == loadedUrl && headers == loadedHeaders) return
         loadedUrl = url
         loadedHeaders = headers
+        state.durationMs = 0L
+        state.errorMessage = null
+        state.isPlaying = false
+        state.isBuffering = true
         player.pause()
         retiredItem = player.currentItem
         val item = createPlayerItem(url, headers)
@@ -156,6 +160,14 @@ private class IosPlayerController(
 
     override fun pause() {
         player.pause()
+    }
+
+    override fun stop() {
+        player.pause()
+        player.replaceCurrentItemWithPlayerItem(null)
+        state.isPlaying = false
+        state.isBuffering = false
+        state.durationMs = 0L
     }
 
     override fun seekTo(positionMs: Long) {
@@ -242,6 +254,16 @@ private fun syncState(controller: IosPlayerController) {
     }
     val isPlaying = player.rate > 0f
     if (state.isPlaying != isPlaying) state.isPlaying = isPlaying
+    // Real buffering state from AVPlayerItem, independent of duration (which can be indefinite on HLS).
+    val buffering = when {
+        state.errorMessage != null -> false
+        item == null -> false
+        item.status == AVPlayerItemStatusFailed -> false
+        item.status == AVPlayerItemStatusUnknown -> true
+        isPlaying && !item.isPlaybackLikelyToKeepUp -> true
+        else -> false
+    }
+    if (state.isBuffering != buffering) state.isBuffering = buffering
 }
 
 /** Without a playback audio session AVPlayer can render video silently. */

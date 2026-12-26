@@ -205,7 +205,9 @@ class BackendClient {
     suspend fun registerDevice(
         name: String,
         platform: String = "ios",
-        supportsTv: Boolean = true,
+        // The iOS app is the mobile client: it can hand the session to a TV,
+        // but is not itself a TV (the backend treats supportsTv sources as TV).
+        supportsTv: Boolean = false,
     ): BackendDevice {
         val response = call(HttpMethod.Post, "/v1/devices", buildJsonObject {
             put("name", name)
@@ -384,6 +386,79 @@ class BackendClient {
         val result = BackendJson.decodeFromString(HandoffResponse.serializer(), response.bodyAsText())
         return result.session
             ?: throw BackendException(502, "invalid_response", "Respons handoff tidak berisi sesi")
+    }
+
+    // ── TV pairing ──────────────────────────────────────────────────────────
+
+    /**
+     * Starts a pairing session. On a signed-in phone the session is bound to
+     * the account; the returned [PairingInitiateResponse.pollToken] proves
+     * ownership when polling the status.
+     */
+    suspend fun initiatePairing(
+        deviceName: String = DEFAULT_DEVICE_NAME,
+        platform: String = "ios",
+        supportsTv: Boolean = false,
+        deviceId: String? = device?.id,
+    ): PairingInitiateResponse {
+        val response = execute(
+            httpMethod = HttpMethod.Post,
+            path = "/v1/pairing/initiate",
+            payload = buildJsonObject {
+                put("deviceName", deviceName.take(60))
+                put("platform", platform.take(30))
+                put("supportsTv", supportsTv)
+                if (!deviceId.isNullOrBlank()) put("deviceId", deviceId)
+            },
+            query = emptyMap(),
+            token = accessToken,
+        )
+        response.throwIfError()
+        return BackendJson.decodeFromString(PairingInitiateResponse.serializer(), response.bodyAsText())
+    }
+
+    /**
+     * Polls a pairing session. Works signed out when [pollToken] is the token
+     * from [initiatePairing]; the response then carries the account handoff
+     * once the other device completes the pairing.
+     */
+    suspend fun checkPairingStatus(pairingCode: String, pollToken: String = ""): PairingStatus {
+        val query = if (pollToken.isNotBlank()) mapOf("token" to pollToken) else emptyMap()
+        val response = execute(
+            httpMethod = HttpMethod.Get,
+            path = "/v1/pairing/status/${pairingCode.trim().uppercase().encodeURLPathPart()}",
+            payload = null,
+            query = query,
+            token = accessToken,
+        )
+        response.throwIfError()
+        return BackendJson.decodeFromString(PairingStatus.serializer(), response.bodyAsText())
+    }
+
+    /** Phone side: binds the TV that owns [pairingCode] to this account. */
+    suspend fun completePairing(
+        pairingCode: String,
+        deviceName: String = DEFAULT_DEVICE_NAME,
+    ): PairingStatus {
+        val response = call(HttpMethod.Post, "/v1/pairing/complete", buildJsonObject {
+            put("pairingCode", pairingCode.trim().uppercase())
+            put("deviceName", deviceName.take(60))
+        })
+        return BackendJson.decodeFromString(PairingStatus.serializer(), response.bodyAsText())
+    }
+
+    /**
+     * Stores the account session delivered by a completed pairing so a TV is
+     * signed in without typing credentials. Returns false when incomplete.
+     */
+    fun adoptPairingHandoff(handoff: PairingHandoff?): Boolean {
+        if (handoff == null) return false
+        val access = handoff.accessToken.takeIf { it.isNotBlank() } ?: return false
+        val refresh = handoff.refreshToken.takeIf { it.isNotBlank() } ?: return false
+        val account = handoff.user ?: return false
+        saveSession(BackendSession(user = account, accessToken = access, refreshToken = refresh))
+        handoff.device?.takeIf { it.id.isNotBlank() }?.let { saveDevice(it) }
+        return true
     }
 
     // ── Notifications ───────────────────────────────────────────────────────
@@ -693,6 +768,39 @@ private data class AuthResponse(
 private data class HandoffResponse(
     val ok: Boolean = false,
     val session: PlaybackSession? = null,
+)
+
+/** Result of `POST /v1/pairing/initiate`: the code/QR to show and the poll secret. */
+@Serializable
+data class PairingInitiateResponse(
+    val pairingCode: String,
+    val serverUrl: String = "",
+    val expiresInSeconds: Int = 300,
+    val pollToken: String = "",
+    val qrPayload: String = "",
+    val status: String = "pending",
+    val progress: Int = 0,
+)
+
+/** Account session handed to the TV once the phone completes the pairing. */
+@Serializable
+data class PairingHandoff(
+    val accessToken: String = "",
+    val refreshToken: String = "",
+    val user: BackendUser? = null,
+    val device: BackendDevice? = null,
+)
+
+/** Poll result for a pairing code: `pending`, `done`, `expired` or `failed`. */
+@Serializable
+data class PairingStatus(
+    val status: String,
+    val deviceName: String? = null,
+    val progress: Int? = null,
+    val error: String? = null,
+    val completedByName: String? = null,
+    val expiresAt: Long? = null,
+    val handoff: PairingHandoff? = null,
 )
 
 @Serializable

@@ -12,6 +12,9 @@ class PlayerUiState {
     var durationMs by mutableStateOf(0L)
     var isPlaying by mutableStateOf(false)
 
+    /** True only while the native player is actually loading/stalled (not based on duration). */
+    var isBuffering by mutableStateOf(false)
+
     /** Short HUD text ("-10s", "+10s", "Pause") set by gestures; cleared by the UI. */
     var gestureLabel by mutableStateOf<String?>(null)
 
@@ -26,6 +29,12 @@ class PlayerUiState {
 
     /** False while the player is locked (gestures ignored). */
     var gesturesEnabled by mutableStateOf(true)
+
+    /** Initially hidden; single tap on video surface shows/hides HUD. */
+    var controlsVisible by mutableStateOf(false)
+
+    /** 0 = Sesuai (Fit), 1 = Penuhi (Zoom), 2 = Regang (Fill). */
+    var resizeMode by mutableStateOf(0)
 }
 
 /**
@@ -36,6 +45,9 @@ interface PlayerController {
     val state: PlayerUiState
     fun play()
     fun pause()
+
+    /** Hard stop: tears down current media so a 409 conflict can never keep playing. */
+    fun stop() {}
     fun seekTo(positionMs: Long)
     fun setRate(rate: Float)
 
