@@ -254,15 +254,13 @@ private fun syncState(controller: IosPlayerController) {
     }
     val isPlaying = player.rate > 0f
     if (state.isPlaying != isPlaying) state.isPlaying = isPlaying
-    // Real buffering state from AVPlayerItem, independent of duration (which can be indefinite on HLS).
-    val buffering = when {
-        state.errorMessage != null -> false
-        item == null -> false
-        item.status == AVPlayerItemStatusFailed -> false
-        item.status == AVPlayerItemStatusUnknown -> true
-        isPlaying && !item.isPlaybackLikelyToKeepUp -> true
-        else -> false
-    }
+    // Real buffering state from AVPlayerItem, independent of duration (which can
+    // be indefinite on HLS): loading until AVPlayer reports ready or failed.
+    // Only symbols already compiled in the base revision are used here.
+    val buffering = item != null &&
+        state.errorMessage == null &&
+        item.status != AVPlayerItemStatusFailed &&
+        item.status != AVPlayerItemStatusReadyToPlay
     if (state.isBuffering != buffering) state.isBuffering = buffering
 }
 
