@@ -22,6 +22,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,6 +38,7 @@ import com.anyfilm.app.data.WatchEntry
 import com.anyfilm.app.data.WatchHistory
 import com.anyfilm.app.data.backend.SharedBackendClient
 import com.anyfilm.app.data.download.DownloadStore
+import com.anyfilm.app.data.provider.SharedMovieBoxClient
 import com.anyfilm.app.theme.Amber
 import com.anyfilm.app.theme.AnyFilmTheme
 import com.anyfilm.app.theme.CanvasDark
@@ -60,8 +62,10 @@ import com.anyfilm.app.ui.screens.HomeScreen
 import com.anyfilm.app.ui.screens.PlayerScreen
 import com.anyfilm.app.ui.screens.ProfileScreen
 import com.anyfilm.app.ui.screens.SearchScreen
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 sealed interface Route {
     data object Home : Route
@@ -92,6 +96,7 @@ fun App() {
         val backStack = remember { mutableStateListOf<Route>(Route.Home) }
         val current = backStack.last()
         var realtimeBanner by remember { mutableStateOf<RealtimeEvent?>(null) }
+        val handoffScope = rememberCoroutineScope()
 
         LaunchedEffect(Unit) {
             DownloadStore.load()
@@ -197,52 +202,99 @@ fun App() {
             RealtimeHub.start()
         }
 
-        // Handoff: continue the other device's session here. The server session
-        // only carries progress metadata, so provider ids and the stream are
-        // recovered from a matching local history entry when possible.
-        // PlayerScreen resumes from WatchHistory, so the handed-off position is
-        // seeded there right before navigating.
+        // Handoff: continue the other device's session here. Always resolve a
+        // fresh stream on the receiving device (streamUrl = "") when subjectId
+        // is known so we never hit another device's expired/IP-bound CDN link.
         val playHandoff: (RealtimeEvent) -> Unit = { event ->
             val session = event.session
             if (session != null) {
-                val known = WatchHistory.entries.firstOrNull {
-                    it.title.isNotBlank() && it.title.equals(session.title, ignoreCase = true)
-                }
-                val subjectId = session.subjectId ?: known?.subjectId?.takeIf { it.isNotBlank() }
-                val request = PlaybackRequest(
-                    title = session.title.ifBlank { known?.title ?: "Lanjutkan menonton" },
-                    streamUrl = session.streamUrl.ifBlank { known?.streamUrl.orEmpty() },
-                    provider = if (!subjectId.isNullOrBlank()) Provider.MovieBox else Provider.Archive,
-                    subjectId = subjectId?.takeIf { it.isNotBlank() },
-                    resourceId = session.resourceId ?: known?.resourceId,
-                    se = session.se ?: known?.se ?: 1,
-                    ep = session.ep ?: known?.ep ?: 1,
-                    isSeries = session.isSeries ?: known?.isSeries ?: ((session.se ?: 0) > 1 || (session.ep ?: 0) > 1),
-                    cookie = session.cookie.ifBlank { known?.cookie.orEmpty() },
-                    posterUrl = session.posterUrl.ifBlank { known?.posterUrl.orEmpty() },
-                )
-                if (session.positionMs > 0) {
-                    val historyId = request.subjectId ?: request.streamUrl
-                    if (historyId.isNotBlank()) {
-                        WatchHistory.save(
-                            WatchEntry(
-                                key = WatchHistory.keyOf(historyId, request.se, request.ep),
-                                title = request.title,
-                                subjectId = request.subjectId.orEmpty(),
-                                resourceId = request.resourceId,
-                                se = request.se,
-                                ep = request.ep,
-                                isSeries = request.isSeries,
-                                positionMs = session.positionMs,
-                                durationMs = session.durationMs,
-                                posterUrl = request.posterUrl,
-                                streamUrl = request.streamUrl,
-                                cookie = request.cookie,
-                            ),
-                        )
+                handoffScope.launch {
+                    val known = WatchHistory.entries.firstOrNull { entry ->
+                        (!session.subjectId.isNullOrBlank() && entry.subjectId == session.subjectId) ||
+                            (entry.title.isNotBlank() && entry.title.equals(session.title, ignoreCase = true))
+                    }
+                    var subjectId = session.subjectId?.takeIf { it.isNotBlank() }
+                        ?: known?.subjectId?.takeIf { it.isNotBlank() }
+                    var se = session.se ?: known?.se ?: 1
+                    var ep = session.ep ?: known?.ep ?: 1
+                    var isSeries = session.isSeries ?: known?.isSeries ?: (se > 1 || ep > 1)
+
+                    if (subjectId.isNullOrBlank() && SharedBackendClient.isLoggedIn && session.title.isNotBlank()) {
+                        try {
+                            val remoteMatch = SharedBackendClient.getHistory(limit = 15, offset = 0)
+                                .firstOrNull {
+                                    it.title.isNotBlank() && it.title.equals(session.title, ignoreCase = true)
+                                }
+                            if (remoteMatch != null) {
+                                if (remoteMatch.subjectId.isNotBlank()) subjectId = remoteMatch.subjectId
+                                if (session.se == null && remoteMatch.season > 0) se = remoteMatch.season
+                                if (session.ep == null && remoteMatch.episode > 0) ep = remoteMatch.episode
+                                if (session.isSeries == null) {
+                                    isSeries = isSeries || remoteMatch.season > 1 || remoteMatch.episode > 1
+                                }
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                        }
+                    }
+
+                    if (subjectId.isNullOrBlank() && session.streamUrl.isBlank() && session.title.isNotBlank()) {
+                        try {
+                            val results = SharedMovieBoxClient.searchMovies(session.title)
+                            val match = results.firstOrNull { it.title.equals(session.title, ignoreCase = true) }
+                                ?: results.firstOrNull()
+                            if (match != null) subjectId = match.id
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                        }
+                    }
+
+                    val resolvedUrl = if (!subjectId.isNullOrBlank()) {
+                        ""
+                    } else {
+                        session.streamUrl.ifBlank { known?.streamUrl.orEmpty() }
+                    }
+                    val request = PlaybackRequest(
+                        title = session.title.ifBlank { known?.title ?: "Lanjutkan menonton" },
+                        streamUrl = resolvedUrl,
+                        provider = if (!subjectId.isNullOrBlank()) Provider.MovieBox else Provider.Archive,
+                        subjectId = subjectId?.takeIf { it.isNotBlank() },
+                        resourceId = session.resourceId ?: known?.resourceId,
+                        se = se,
+                        ep = ep,
+                        isSeries = isSeries,
+                        cookie = if (resolvedUrl.isBlank()) "" else session.cookie.ifBlank { known?.cookie.orEmpty() },
+                        posterUrl = session.posterUrl.ifBlank { known?.posterUrl.orEmpty() },
+                    )
+                    if (session.positionMs > 0) {
+                        val historyId = request.subjectId ?: request.streamUrl
+                        if (historyId.isNotBlank()) {
+                            WatchHistory.save(
+                                WatchEntry(
+                                    key = WatchHistory.keyOf(historyId, request.se, request.ep),
+                                    title = request.title,
+                                    subjectId = request.subjectId.orEmpty(),
+                                    resourceId = request.resourceId,
+                                    se = request.se,
+                                    ep = request.ep,
+                                    isSeries = request.isSeries,
+                                    positionMs = session.positionMs,
+                                    durationMs = session.durationMs,
+                                    posterUrl = request.posterUrl,
+                                    streamUrl = request.streamUrl,
+                                    cookie = request.cookie,
+                                ),
+                            )
+                        }
+                    }
+                    if (backStack.lastOrNull() is Route.Player) {
+                        backStack[backStack.lastIndex] = Route.Player(request)
+                    } else {
+                        push(Route.Player(request))
                     }
                 }
-                push(Route.Player(request))
             }
             realtimeBanner = null
         }
@@ -277,18 +329,19 @@ fun App() {
                         onSearch = { push(Route.Search) },
                         onOpen = { push(Route.Detail(it)) },
                         onResume = { entry ->
+                            val freshMovieBox = entry.subjectId.isNotBlank()
                             push(
                                 Route.Player(
                                     PlaybackRequest(
                                         title = entry.title,
-                                        streamUrl = entry.streamUrl,
-                                        provider = if (entry.subjectId.isNotBlank()) Provider.MovieBox else Provider.Archive,
+                                        streamUrl = if (freshMovieBox) "" else entry.streamUrl,
+                                        provider = if (freshMovieBox) Provider.MovieBox else Provider.Archive,
                                         subjectId = entry.subjectId.takeIf { it.isNotBlank() },
                                         resourceId = entry.resourceId,
                                         se = entry.se,
                                         ep = entry.ep,
                                         isSeries = entry.isSeries || entry.se > 1 || entry.ep > 1,
-                                        cookie = entry.cookie,
+                                        cookie = if (freshMovieBox) "" else entry.cookie,
                                         posterUrl = entry.posterUrl,
                                     ),
                                 ),

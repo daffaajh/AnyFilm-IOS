@@ -396,11 +396,26 @@ fun recoverMediaUrlFromSignCookie(signCookie: String): String? {
     return cloudFrontUrl(signCookie) ?: urlPrefixUrl(signCookie)
 }
 
+/**
+ * Trims whitespace and upgrades protocol-relative (`//...`) and cleartext
+ * (`http://...`) media URLs to `https://`.
+ */
+fun normalizeStreamUrl(raw: String): String {
+    val trimmed = raw.trim()
+    return when {
+        trimmed.startsWith("//") -> "https:$trimmed"
+        trimmed.startsWith("http://", ignoreCase = true) -> "https://" + trimmed.substring(7)
+        else -> trimmed
+    }
+}
+
 /** Swaps a placeholder/expired URL for the one hidden in [signCookie], when decodable. */
 fun PlayStream.recoveredMediaUrl(): PlayStream {
-    val current = url.trim()
-    if (current.isNotEmpty() && !isPlaceholderMediaUrl(current)) return this
-    val decoded = recoverMediaUrlFromSignCookie(signCookie) ?: return this
+    val current = normalizeStreamUrl(url)
+    if (current.isNotEmpty() && !isPlaceholderMediaUrl(current)) {
+        return if (current == url) this else copy(url = current)
+    }
+    val decoded = recoverMediaUrlFromSignCookie(signCookie)?.let(::normalizeStreamUrl) ?: return this
     if (isPlaceholderMediaUrl(decoded)) return this
     return copy(url = decoded)
 }
@@ -418,19 +433,20 @@ fun bffErrorCode(raw: String): Int? {
  * URLs are equally useless.
  */
 fun PlayStream.isPlayable(): Boolean {
-    val u = url.trim().lowercase()
-    if (!u.startsWith("http")) return false
+    val u = normalizeStreamUrl(url).lowercase()
+    if (!u.startsWith("https://")) return false
     if (!isSupportedCodec) return false
     if (format.equals("DASH", ignoreCase = true) || u.contains(".mpd")) return false
     return !isPlaceholderMediaUrl(u)
 }
 
 /**
- * Keeps only streams AVPlayer can play, best quality first. Adaptive HLS is
- * collapsed into a single "Auto" entry that points at the master playlist.
+ * Keeps only streams AVPlayer can play, best quality first. Progressive
+ * renditions (e.g. 1080p/720p/480p MP4) are always preserved even when an
+ * adaptive HLS master playlist is also present so 1080p is never hidden.
  */
 fun List<PlayStream>.playableStreams(): List<PlayStream> {
-    val playable = filter { it.isPlayable() }
+    val playable = map { it.recoveredMediaUrl() }.filter { it.isPlayable() }
     val adaptiveMaster = playable
         .filter { it.isAdaptive }
         .sortedWith(
@@ -439,9 +455,9 @@ fun List<PlayStream>.playableStreams(): List<PlayStream> {
                 .thenBy { URL_RESOLUTION.containsMatchIn(it.url) },
         )
         .firstOrNull()
-    if (adaptiveMaster != null) return listOf(adaptiveMaster.copy(format = "Auto"))
 
-    return playable
+    val progressive = playable
+        .filterNot { it.isAdaptive }
         .sortedWith(
             // H.264 first: HEVC failures show up as audio-only playback.
             compareByDescending<PlayStream> { if (it.isH264) 1 else 0 }
@@ -449,6 +465,15 @@ fun List<PlayStream>.playableStreams(): List<PlayStream> {
         )
         // Unknown-resolution streams are distinct URLs, not one shared "0p" bucket.
         .distinctBy { if (it.resolution > 0) "r${it.resolution}" else it.url }
+
+    if (progressive.isEmpty()) {
+        return listOfNotNull(adaptiveMaster?.copy(format = "Auto"))
+    }
+    return if (adaptiveMaster != null) {
+        progressive + adaptiveMaster.copy(format = "Auto")
+    } else {
+        progressive
+    }
 }
 
 /**
@@ -504,23 +529,28 @@ fun parseTvPlayStreams(raw: String): List<PlayStream> = try {
         data.firstItems("resources").toList()
     entries.mapNotNull { element ->
         val obj = element as? JsonObject ?: return@mapNotNull null
-        val url = (obj.text("url") ?: obj.text("resourceLink") ?: obj.text("playUrl"))
-            ?.trim()
-            ?.takeIf { it.startsWith("http") && !isPlaceholderMediaUrl(it) }
-            ?: return@mapNotNull null
-        val resolution = obj.text("resolution") ?: obj.text("resolutions") ?: obj.text("quality") ?: ""
+        val signCookie = obj.text("signCookie").orEmpty()
+        val rawUrl = (obj.text("url") ?: obj.text("resourceLink") ?: obj.text("playUrl"))
+            ?.let(::normalizeStreamUrl)
+            .orEmpty()
+        val resolution = obj.text("resolution")
+            ?: obj.text("resolutions")
+            ?: obj.text("quality")
+            ?: obj.text("height")
+            ?: ""
         val codec = obj.text("codecName") ?: obj.text("codec") ?: ""
-        PlayStream(
+        val candidate = PlayStream(
             format = obj.text("format") ?: "MP4",
-            url = url,
+            url = rawUrl,
             resolutions = resolution,
             size = obj.text("size").orEmpty(),
             duration = obj.text("duration")?.toDoubleOrNull()?.toInt() ?: 0,
             codecName = codec,
-            signCookie = obj.text("signCookie").orEmpty(),
+            signCookie = signCookie,
             // TV `resources[].resourceId` is accepted by get-stream-captions as id.
             id = obj.text("id") ?: obj.text("streamId") ?: obj.text("resourceId") ?: "",
-        )
+        ).recoveredMediaUrl()
+        candidate.takeIf { it.isPlayable() }
     }.distinctBy { it.url }
 } catch (_: Exception) {
     emptyList()
@@ -910,13 +940,13 @@ fun parseResourcePosition(raw: String, se: Int = 0, ep: Int = 0): List<PlayStrea
         if (se > 0 && itemSe > 0 && itemSe != se) return@mapNotNull null
         if (ep > 0 && itemEp > 0 && itemEp != ep) return@mapNotNull null
         val url = (obj.text("resourceLink") ?: obj.text("downloadUrl") ?: obj.text("url"))
-            ?.trim()
+            ?.let(::normalizeStreamUrl)
             ?: return@mapNotNull null
-        if (!url.startsWith("http") || isPlaceholderMediaUrl(url)) return@mapNotNull null
+        if (!url.startsWith("https://", ignoreCase = true) || isPlaceholderMediaUrl(url)) return@mapNotNull null
         PlayStream(
             format = obj.text("format") ?: "MP4",
             url = url,
-            resolutions = obj.text("resolution") ?: obj.text("resolutions") ?: "",
+            resolutions = obj.text("resolution") ?: obj.text("resolutions") ?: obj.text("height") ?: "",
             size = obj.text("size").orEmpty(),
             duration = obj.text("duration")?.toDoubleOrNull()?.toInt() ?: 0,
             codecName = obj.text("codecName").orEmpty(),
