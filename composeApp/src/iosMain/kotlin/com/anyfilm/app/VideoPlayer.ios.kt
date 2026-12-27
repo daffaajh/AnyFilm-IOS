@@ -512,7 +512,6 @@ private class PlayerGestureTarget(private val controller: PlayerController) : NS
 private const val SUBTITLE_LABEL_TAG = 4242L
 
 private const val SUBTITLE_INSET = 16.0
-private const val SUBTITLE_BOTTOM_MARGIN = 120.0
 private const val SUBTITLE_HEIGHT = 100.0
 
 /**
@@ -549,19 +548,20 @@ private fun applySubtitleStyle(label: UILabel, style: SubtitleStyle) {
 }
 
 /** Keeps the label anchored to the lower area of [overlay] as the player resizes. */
-private fun layoutSubtitleLabel(label: UILabel, overlay: UIView) {
+private fun layoutSubtitleLabel(label: UILabel, overlay: UIView, bottomPaddingDp: Int) {
+    val bottomMargin = SUBTITLE_HEIGHT + bottomPaddingDp.coerceIn(4, 140).toDouble()
     val (width, height) = overlay.bounds.useContents { size.width to size.height }
     if (width <= 0.0 || height <= 0.0) {
         // Before the first layout pass the overlay has no size. Starting from a
         // zero-width frame at minus the bottom margin, the flexible autoresizing
         // mask stretches it into a full-width band at the bottom of the overlay.
-        label.setFrame(CGRectMake(0.0, -SUBTITLE_BOTTOM_MARGIN, 0.0, SUBTITLE_HEIGHT))
+        label.setFrame(CGRectMake(0.0, -bottomMargin, 0.0, SUBTITLE_HEIGHT))
         return
     }
     label.setFrame(
         CGRectMake(
             SUBTITLE_INSET,
-            height - SUBTITLE_BOTTOM_MARGIN,
+            height - bottomMargin,
             width - 2 * SUBTITLE_INSET,
             SUBTITLE_HEIGHT,
         ),
@@ -614,7 +614,7 @@ actual fun VideoPlayer(
                 }
                 if (overlay != null) {
                     val label = createSubtitleLabel(subtitleStyle)
-                    layoutSubtitleLabel(label, overlay)
+                    layoutSubtitleLabel(label, overlay, subtitleStyle.bottomPaddingDp)
                     overlay.addSubview(label)
                 }
 
@@ -653,13 +653,13 @@ actual fun VideoPlayer(
             controller.player = player
             controller.contentOverlayView?.let { overlay ->
                 val label = controller.subtitleLabel() ?: createSubtitleLabel(subtitleStyle).also {
-                    layoutSubtitleLabel(it, overlay)
+                    layoutSubtitleLabel(it, overlay, subtitleStyle.bottomPaddingDp)
                     overlay.addSubview(it)
                 }
                 applySubtitleStyle(label, subtitleStyle)
                 label.text = subtitleText
                 label.hidden = subtitleText.isNullOrBlank()
-                layoutSubtitleLabel(label, overlay)
+                layoutSubtitleLabel(label, overlay, subtitleStyle.bottomPaddingDp)
             }
         },
         onRelease = { controller ->

@@ -1,6 +1,7 @@
 package com.anyfilm.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -106,7 +107,6 @@ import com.anyfilm.app.toggle
 import com.anyfilm.app.ui.components.ChoicePill
 import com.anyfilm.app.ui.components.DarkPill
 import com.anyfilm.app.ui.components.ErrorBlock
-import com.anyfilm.app.ui.components.PairingDialog
 import com.anyfilm.app.ui.components.SectionEyebrow
 import com.anyfilm.app.ui.components.friendlyErrorMessage
 import kotlinx.coroutines.CancellationException
@@ -164,6 +164,7 @@ fun PlayerScreen(
     }
     var autoNext by remember(request) { mutableStateOf(true) }
     var autoAdvanceArmed by remember(request) { mutableStateOf(true) }
+    var dismissedNextCardEp by remember(request) { mutableStateOf<Int?>(null) }
     var pendingSeekMs by remember(request) {
         mutableStateOf(
             WatchHistory.resumeFor(historyId, currentSe, currentEp)?.positionMs
@@ -203,12 +204,6 @@ fun PlayerScreen(
     var pickerError by remember(request) { mutableStateOf<String?>(null) }
     var switchBusy by remember(request) { mutableStateOf(false) }
     var switchError by remember(request) { mutableStateOf<String?>(null) }
-    // --- Pairing TV State ---
-    var pairingDialogOpen by remember(request) { mutableStateOf(false) }
-    var pairingStatus by remember(request) { mutableStateOf<String?>(null) }
-    var pairingProgress by remember(request) { mutableStateOf(0) }
-    var isPairing by remember(request) { mutableStateOf(false) }
-    var pairedDeviceName by remember(request) { mutableStateOf<String?>(null) }
     // Only realtime events newer than the moment this player opened count.
     val playerOpenSeq = remember(request) { RealtimeHub.lastEvent?.seq ?: 0L }
 
@@ -441,9 +436,9 @@ fun PlayerScreen(
     // Always resolve seasons & episodes for series (and AniFam) so the Season +
     // Episode picker works even from Continue Watching, Handoff, or when only
     // S1 episodes were passed from DetailScreen.
-    LaunchedEffect(activeSubjectId, request.isSeries, request.provider, reload) {
+    LaunchedEffect(activeSubjectId, isSeriesResolved, request.isSeries, activeProvider, reload) {
         val sid = activeSubjectId ?: return@LaunchedEffect
-        when (request.provider) {
+        when (activeProvider) {
             Provider.MovieBox -> {
                 if (!request.isSeries && !isSeriesResolved && episodeNumbers.isEmpty()) return@LaunchedEffect
                 try {
@@ -458,6 +453,7 @@ fun PlayerScreen(
                                 episodeNumbers = (1..active.maxEp).toList()
                             }
                         }
+                        showEpisodes = true
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -474,6 +470,7 @@ fun PlayerScreen(
                         episodeNumbers = list.map { it.number }
                         aniFamEpisodeIds = list.associate { it.number to it.id }
                         isSeriesResolved = true
+                        showEpisodes = true
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -578,6 +575,7 @@ fun PlayerScreen(
         val season = seasons.firstOrNull { it.se == targetSe } ?: return
         autoNext = false
         autoAdvanceArmed = false
+        dismissedNextCardEp = null
         currentSe = targetSe
         currentEp = 1
         episodeNumbers = if (season.maxEp > 0) (1..season.maxEp).toList() else emptyList()
@@ -596,6 +594,7 @@ fun PlayerScreen(
         }
         autoNext = false
         autoAdvanceArmed = false
+        dismissedNextCardEp = null
         currentEp = target
         pendingSeekMs = 0L
         selectedSubtitle = null
@@ -706,7 +705,7 @@ fun PlayerScreen(
                     autoAdvanceArmed = true
                     return@collect
                 }
-                if (!autoNext || !autoAdvanceArmed) return@collect
+                if (!autoNext || !autoAdvanceArmed || dismissedNextCardEp == currentEp) return@collect
                 if (position >= duration - 2_000) {
                     val next = episodeNumbers.filter { it > currentEp }.minOrNull() ?: return@collect
                     autoAdvanceArmed = false
@@ -1020,18 +1019,6 @@ fun PlayerScreen(
                     IconButton(onClick = { openDevicePicker() }, modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.65f)).size(40.dp)) {
                         Text("⇄", style = EditorialType.headlineSm, color = Color.White)
                     }
-                    IconButton(
-                        onClick = {
-                            pairingStatus = null
-                            pairingProgress = 0
-                            pairedDeviceName = null
-                            isPairing = true
-                            pairingDialogOpen = true
-                        },
-                        modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.65f)).size(40.dp),
-                    ) {
-                        Text("QR", style = EditorialType.caption, color = Color.White)
-                    }
                 }
                 // Compact transport bar over the video.
                 Row(
@@ -1090,6 +1077,90 @@ fun PlayerScreen(
                         }
                     } else {
                         Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+
+            // Netflix-style "Episode Berikutnya" floating card in the last 10 seconds.
+            val nextCardDurationMs = controller.state.durationMs
+            val nextCardRemainingMs = nextCardDurationMs - controller.state.positionMs
+            val showNextEpisodeCard = isSeriesResolved &&
+                nextEpisode != null &&
+                nextCardDurationMs > 30_000L &&
+                nextCardRemainingMs in 1L..10_000L &&
+                dismissedNextCardEp != currentEp &&
+                busyDeviceName == null
+            if (showNextEpisodeCard && nextEpisode != null) {
+                val remainingSec = ((nextCardRemainingMs + 999L) / 1000L).coerceIn(1L, 10L)
+                val episodeHeading = if (currentSe > 0) "S${currentSe} E${nextEpisode}" else "Episode $nextEpisode"
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(
+                            end = Spacing.md,
+                            bottom = if (controller.state.controlsVisible) 56.dp else Spacing.md,
+                        )
+                        .widthIn(min = 210.dp, max = 260.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xE8111318))
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = Spacing.md, vertical = Spacing.sm),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+                ) {
+                    Text(
+                        text = "EPISODE BERIKUTNYA",
+                        style = EditorialType.labelBlack,
+                        color = JazeeraOrange,
+                    )
+                    Text(
+                        text = episodeHeading,
+                        style = EditorialType.headlineSm,
+                        color = Color.White,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = "Otomatis dalam ${remainingSec} dtk",
+                        style = EditorialType.caption,
+                        color = TextSecondary,
+                    )
+                    Spacer(Modifier.height(Spacing.xxs))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .clip(PillShape)
+                                .background(Color.White)
+                                .clickable { goToEpisode(nextEpisode) }
+                                .padding(horizontal = Spacing.md, vertical = Spacing.xs),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Putar sekarang",
+                                style = EditorialType.button,
+                                color = Ink,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .clip(PillShape)
+                                .background(Color.White.copy(alpha = 0.16f))
+                                .clickable {
+                                    dismissedNextCardEp = currentEp
+                                    autoNext = false
+                                }
+                                .padding(horizontal = Spacing.md, vertical = Spacing.xs),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Batal",
+                                style = EditorialType.button,
+                                color = Color.White,
+                            )
+                        }
                     }
                 }
             }
@@ -1278,13 +1349,13 @@ fun PlayerScreen(
             }
 
             if (showEpisodes && (seasons.isNotEmpty() || episodeNumbers.isNotEmpty())) {
-                if (seasons.size > 1) {
+                if (seasons.isNotEmpty()) {
                     Spacer(Modifier.height(Spacing.md))
                     SectionEyebrow("Season")
                     Spacer(Modifier.height(Spacing.xs))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                         items(seasons, key = { it.se }) { season ->
-                            ChoicePill("S${season.se}", selected = season.se == currentSe) {
+                            ChoicePill("Season ${season.se}", selected = season.se == currentSe) {
                                 selectSeason(season.se)
                             }
                         }
@@ -1292,7 +1363,7 @@ fun PlayerScreen(
                 }
                 if (episodeNumbers.isNotEmpty()) {
                     Spacer(Modifier.height(Spacing.md))
-                    SectionEyebrow(if (seasons.size > 1) "Daftar episode · S$currentSe" else "Daftar episode")
+                    SectionEyebrow(if (seasons.size > 1) "Daftar episode · Season $currentSe" else "Daftar episode")
                     Spacer(Modifier.height(Spacing.xs))
                     LazyColumn(
                         state = episodeListState,
@@ -1513,10 +1584,39 @@ fun PlayerScreen(
             Spacer(Modifier.height(Spacing.xs))
             Text(
                 text = "${subtitleStyle.fontSize}pt · ${(subtitleStyle.backgroundAlpha * 100).toInt()}% background · " +
-                    "offset ${subtitleOffsetMs / 1000.0}s",
+                    "posisi ${subtitleStyle.bottomPaddingDp} dp · offset ${subtitleOffsetMs / 1000.0}s",
                 style = EditorialType.caption,
                 color = TextSecondary,
             )
+            Spacer(Modifier.height(Spacing.sm))
+            Text("Posisi Subtitle", style = EditorialType.labelBlack, color = TextSecondary)
+            Spacer(Modifier.height(Spacing.xs))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ChoicePill("↓ Turun", selected = false) {
+                    subtitleStyle = subtitleStyle.copy(
+                        bottomPaddingDp = (subtitleStyle.bottomPaddingDp - 8).coerceIn(4, 140),
+                    )
+                    SubtitleStyleStore.save(subtitleStyle)
+                }
+                Text(
+                    text = "${subtitleStyle.bottomPaddingDp} dp",
+                    style = EditorialType.bodySm,
+                    color = TextHeadline,
+                )
+                ChoicePill("↑ Naik", selected = false) {
+                    subtitleStyle = subtitleStyle.copy(
+                        bottomPaddingDp = (subtitleStyle.bottomPaddingDp + 8).coerceIn(4, 140),
+                    )
+                    SubtitleStyleStore.save(subtitleStyle)
+                }
+                ChoicePill("Reset", selected = false) {
+                    subtitleStyle = subtitleStyle.copy(bottomPaddingDp = 16)
+                    SubtitleStyleStore.save(subtitleStyle)
+                }
+            }
             Spacer(Modifier.height(Spacing.sm))
             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                 DarkPill("−0.5s") { subtitleOffsetMs -= 500 }
@@ -1545,35 +1645,10 @@ fun PlayerScreen(
                 }
             }
 
-            pairedDeviceName?.takeIf { it.isNotBlank() }?.let { name ->
-                Spacer(Modifier.height(Spacing.sm))
-                Text(
-                    text = "TV terhubung: $name",
-                    style = EditorialType.caption,
-                    color = TextSecondary,
-                )
-            }
             Spacer(Modifier.height(Spacing.xl))
             DarkPill("Back to detail") { onBack() }
             Spacer(Modifier.height(Spacing.huge))
             }
-        }
-
-        if (pairingDialogOpen) {
-            PairingDialog(
-                isTv = false,
-                onDismiss = {
-                    pairingDialogOpen = false
-                    isPairing = false
-                },
-                onPaired = { name ->
-                    pairedDeviceName = name
-                    pairingStatus = "done"
-                    pairingProgress = 100
-                    isPairing = false
-                    pairingDialogOpen = false
-                },
-            )
         }
 
         if (pickerOpen) {

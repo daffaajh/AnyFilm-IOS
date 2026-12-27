@@ -2,7 +2,6 @@ package com.anyfilm.app
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,7 +12,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,9 +44,7 @@ import com.anyfilm.app.theme.EditorialType
 import com.anyfilm.app.theme.HairlineDark
 import com.anyfilm.app.theme.JazeeraOrange
 import com.anyfilm.app.theme.LiveRed
-import com.anyfilm.app.theme.Slate
 import com.anyfilm.app.theme.Spacing
-import com.anyfilm.app.theme.Success
 import com.anyfilm.app.theme.SurfaceDark
 import com.anyfilm.app.theme.TextHeadline
 import com.anyfilm.app.theme.TextSecondary
@@ -193,13 +189,6 @@ fun App() {
         // returns to where it was opened from.
         val openDownloads: () -> Unit = {
             if (backStack.last() != Route.Downloads) push(Route.Downloads)
-        }
-        // Tapping the connection strip forces a fresh handshake. Clearing the
-        // last event turns the dot offline until the new connection reports in.
-        val reconnectRealtime: () -> Unit = {
-            RealtimeHub.stop()
-            RealtimeHub.lastEvent = null
-            RealtimeHub.start()
         }
 
         // Handoff: continue the other device's session here. Always resolve a
@@ -386,46 +375,9 @@ fun App() {
             }
             DownloadBanner(onOpenDownloads = openDownloads)
             if (tabIndex >= 0) {
-                if (loggedIn) {
-                    ConnectionIndicator(
-                        online = RealtimeHub.lastEvent != null,
-                        onReconnect = reconnectRealtime,
-                    )
-                }
                 BottomBar(activeIndex = tabIndex, onSelect = selectTab)
             }
         }
-    }
-}
-
-/**
- * Quiet connection strip above the tab bar: a dot plus the last known realtime
- * state. Tapping it forces a reconnect; it never navigates.
- */
-@Composable
-private fun ConnectionIndicator(online: Boolean, onReconnect: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(
-                onClickLabel = if (online) "Sambung ulang" else "Coba sambung ulang",
-                onClick = onReconnect,
-            )
-            .padding(horizontal = Spacing.lg, vertical = Spacing.xs),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier
-                .size(6.dp)
-                .background(if (online) Success else Slate, CircleShape),
-        )
-        Spacer(Modifier.width(Spacing.xs))
-        Text(
-            text = if (online) "Backend online" else "Backend offline",
-            style = EditorialType.caption,
-            color = TextSecondary,
-        )
     }
 }
 
