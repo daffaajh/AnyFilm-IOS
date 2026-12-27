@@ -226,11 +226,12 @@ class MovieBoxModelsTest {
 
         val playable = streams.playableStreams()
 
-        assertEquals(1, playable.size)
-        assertEquals("Auto", playable.first().label)
-        assertEquals("https://cdn/master.m3u8", playable.first().url)
-        assertTrue(playable.first().isAdaptive)
-        assertTrue(PlayStream(format = "MP4", url = "https://cdn/480.mp4").isAdaptive.not())
+        assertEquals(2, playable.size)
+        assertEquals("https://cdn/480.mp4", playable[0].url)
+        assertTrue(playable[0].isAdaptive.not())
+        assertEquals("Auto", playable[1].label)
+        assertEquals("https://cdn/master.m3u8", playable[1].url)
+        assertTrue(playable[1].isAdaptive)
     }
 
     @Test
