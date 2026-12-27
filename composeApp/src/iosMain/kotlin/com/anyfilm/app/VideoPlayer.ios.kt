@@ -38,6 +38,7 @@ import platform.AVFoundation.preferredMaximumResolution
 import platform.AVFoundation.rate
 import platform.AVFoundation.replaceCurrentItemWithPlayerItem
 import com.anyfilm.app.data.SubtitleColor
+import com.anyfilm.app.ui.components.friendlyErrorMessage
 import platform.AVFoundation.seekToTime
 import platform.AVFAudio.AVAudioSession
 import platform.AVFAudio.AVAudioSessionCategoryPlayback
@@ -47,8 +48,9 @@ import platform.CoreGraphics.CGRectMake
 import platform.CoreGraphics.CGSizeMake
 import platform.CoreMedia.CMTimeGetSeconds
 import platform.CoreMedia.CMTimeMakeWithSeconds
-import platform.Foundation.NSSelectorFromString
-import platform.Foundation.NSURL
+// Foundation splits URL/String helpers across ObjC categories, so star import
+// keeps NSURL, NSString, NSCharacterSet, NSError and category extensions in scope.
+import platform.Foundation.*
 import platform.UIKit.NSTextAlignmentCenter
 import platform.UIKit.UIColor
 import platform.UIKit.UIControl
@@ -74,11 +76,66 @@ import platform.darwin.NSObject
 // thread quiet (the position only changes on seek then).
 private const val PLAYING_POLL_INTERVAL_MS = 250L
 private const val PAUSED_POLL_INTERVAL_MS = 1000L
+private const val DEFAULT_IOS_USER_AGENT =
+    "MovieBoxPro/16.2.1 (Android 14; com.community.mbox.in)"
 
-private fun mediaUrl(url: String): NSURL = when {
-    url.startsWith("file://") -> NSURL.fileURLWithPath(url.removePrefix("file://"))
-    url.startsWith("/") -> NSURL.fileURLWithPath(url)
-    else -> NSURL(string = url)
+/**
+ * Validates and normalizes a playback URL before creating AVURLAsset/AVPlayerItem.
+ * Returns null for blank or malformed/unsupported URLs so AVPlayer is never fed
+ * an empty or scheme-less NSURL (which immediately fails with NSURLError -1002).
+ */
+private fun resolveMediaUrl(rawUrl: String): NSURL? {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isEmpty()) return null
+    if (trimmed.startsWith("file://", ignoreCase = true)) {
+        val path = trimmed.substring(7)
+        return if (path.isBlank()) null else NSURL.fileURLWithPath(path)
+    }
+    if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+        return NSURL.fileURLWithPath(trimmed)
+    }
+    val normalized = if (trimmed.startsWith("//")) "https:$trimmed" else trimmed
+    val parsed = NSURL.URLWithString(normalized) ?: run {
+        val encoded = (normalized as NSString)
+            .stringByAddingPercentEncodingWithAllowedCharacters(NSCharacterSet.URLQueryAllowedCharacterSet)
+        encoded?.let { NSURL.URLWithString(it) }
+    } ?: return null
+    val scheme = parsed.scheme?.lowercase()
+    if (scheme != "http" && scheme != "https") return null
+    if (parsed.host.isNullOrBlank()) return null
+    return parsed
+}
+
+/** Maps AVPlayerItem NSError codes (including NSURLError -1002/-1009/-1001/-1200) to Bahasa Indonesia. */
+private fun mapIosPlaybackError(error: NSError?): String {
+    if (error == null) return "Playback gagal. Coba stream lain atau coba lagi."
+    val code = error.code.toInt()
+    when (code) {
+        -1002 -> return "Tautan video tidak didukung. Coba stream lain."
+        -1009 -> return "Tidak ada koneksi internet. Periksa jaringan lalu coba lagi."
+        -1001 -> return "Koneksi ke server video timeout. Coba lagi."
+        -1003, -1004 -> return "Tidak dapat terhubung ke server video. Periksa koneksi lalu coba lagi."
+        -1005 -> return "Koneksi internet terputus saat memutar video. Coba lagi."
+        -1200, -1201, -1202, -1203, -1204, -1205, -1206 ->
+            return "Koneksi aman (TLS/SSL) ke server video gagal. Coba stream lain."
+        -1100, -1102 -> return "Sumber video tidak ditemukan atau tidak dapat diakses."
+    }
+    val desc = error.localizedDescription
+    val lower = desc.lowercase()
+    return when {
+        lower.contains("unsupported url") -> "Tautan video tidak didukung. Coba stream lain."
+        lower.contains("offline") || lower.contains("internet connection") ->
+            "Tidak ada koneksi internet. Periksa jaringan lalu coba lagi."
+        lower.contains("timed out") || lower.contains("timeout") ->
+            "Koneksi ke server video timeout. Coba lagi."
+        lower.contains("ssl") || lower.contains("tls") || lower.contains("certificate") ->
+            "Koneksi aman (TLS/SSL) ke server video gagal. Coba stream lain."
+        lower.contains("401") || lower.contains("403") || lower.contains("410") ->
+            "Server menolak tautan video. Tautan mungkin sudah kedaluwarsa; coba stream lain."
+        lower.contains("404") -> "Sumber video tidak ditemukan (HTTP 404)."
+        desc.isBlank() -> "Playback gagal. Coba stream lain atau coba lagi."
+        else -> friendlyErrorMessage(desc)
+    }
 }
 
 /**
@@ -95,7 +152,7 @@ private class IosPlayerController(
     internal val player: AVPlayer
 
     /** Media currently loaded, so repeated setMedia calls for the same source are no-ops. */
-    private var loadedUrl: String = initialUrl
+    private var loadedUrl: String = initialUrl.trim()
     private var loadedHeaders: Map<String, String> = initialHeaders
 
     /** Adaptive rendition cap requested through [setPreferredResolution]; 0 means Auto. */
@@ -112,20 +169,55 @@ private class IosPlayerController(
 
     init {
         activateAudioSession()
-        player = AVPlayer(createPlayerItem(initialUrl, initialHeaders))
+        val trimmed = initialUrl.trim()
+        if (trimmed.isBlank()) {
+            player = AVPlayer()
+            state.isBuffering = false
+        } else {
+            val nsUrl = resolveMediaUrl(trimmed)
+            if (nsUrl != null) {
+                player = AVPlayer(createPlayerItem(nsUrl, initialHeaders))
+                state.isBuffering = true
+            } else {
+                player = AVPlayer()
+                state.isBuffering = false
+                state.errorMessage = "Tautan video tidak valid atau tidak didukung. Coba stream lain."
+            }
+        }
     }
 
     internal fun setMedia(url: String, headers: Map<String, String>) {
-        if (url == loadedUrl && headers == loadedHeaders) return
-        loadedUrl = url
+        val trimmed = url.trim()
+        val sameMedia = trimmed == loadedUrl && headers == loadedHeaders
+        if (sameMedia && state.errorMessage == null && (trimmed.isEmpty() || player.currentItem != null)) {
+            return
+        }
+        loadedUrl = trimmed
         loadedHeaders = headers
         state.durationMs = 0L
+        state.videoSize = ""
         state.errorMessage = null
         state.isPlaying = false
-        state.isBuffering = true
         player.pause()
         retiredItem = player.currentItem
-        val item = createPlayerItem(url, headers)
+        if (trimmed.isBlank()) {
+            state.isBuffering = false
+            player.replaceCurrentItemWithPlayerItem(null)
+            retiredItem?.asset?.cancelLoading()
+            retiredItem = null
+            return
+        }
+        val nsUrl = resolveMediaUrl(trimmed)
+        if (nsUrl == null) {
+            state.isBuffering = false
+            state.errorMessage = "Tautan video tidak valid atau tidak didukung. Coba stream lain."
+            player.replaceCurrentItemWithPlayerItem(null)
+            retiredItem?.asset?.cancelLoading()
+            retiredItem = null
+            return
+        }
+        state.isBuffering = true
+        val item = createPlayerItem(nsUrl, headers)
         applyPreferredResolution(item)
         player.replaceCurrentItemWithPlayerItem(item)
         // Cancel pending asset loads, then drop the reference so ARC frees the old item.
@@ -235,7 +327,7 @@ private fun syncState(controller: IosPlayerController) {
             if (state.durationMs != durationMs) state.durationMs = durationMs
         }
         val errorMessage = when (item.status) {
-            AVPlayerItemStatusFailed -> item.error?.localizedDescription ?: "Playback gagal"
+            AVPlayerItemStatusFailed -> mapIosPlaybackError(item.error)
             else -> null
         }
         if (state.errorMessage != errorMessage) state.errorMessage = errorMessage
@@ -250,7 +342,6 @@ private fun syncState(controller: IosPlayerController) {
         if (state.videoSize != videoSize) state.videoSize = videoSize
     } else {
         if (state.durationMs != 0L) state.durationMs = 0L
-        if (state.errorMessage != null) state.errorMessage = null
     }
     val isPlaying = player.rate > 0f
     if (state.isPlaying != isPlaying) state.isPlaying = isPlaying
@@ -271,14 +362,14 @@ private fun activateAudioSession() {
     }
 }
 
-private fun createPlayerItem(url: String, headers: Map<String, String>): AVPlayerItem {
-    val nsUrl = mediaUrl(url)
-    // AVURLAsset reads the media request headers from this options key.
-    val options: Map<Any?, Any> = if (headers.isEmpty()) {
-        emptyMap()
-    } else {
-        mapOf("AVURLAssetHTTPHeaderFieldsKey" to headers)
+private fun createPlayerItem(nsUrl: NSURL, headers: Map<String, String>): AVPlayerItem {
+    val effectiveHeaders = linkedMapOf<String, String>()
+    effectiveHeaders.putAll(headers)
+    if (effectiveHeaders.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+        effectiveHeaders["User-Agent"] = DEFAULT_IOS_USER_AGENT
     }
+    // AVURLAsset reads HTTP headers (User-Agent, Referer, Origin, Cookie) via this options key.
+    val options: Map<Any?, Any> = mapOf("AVURLAssetHTTPHeaderFieldsKey" to effectiveHeaders)
     return AVPlayerItem(AVURLAsset(nsUrl, options))
 }
 
@@ -492,7 +583,7 @@ actual fun VideoPlayer(
     val iosController = controller as? IosPlayerController
     // Standalone preview player used only when no controller is supplied.
     val fallbackPlayer = if (iosController == null) {
-        remember(url) { AVPlayer(uRL = mediaUrl(url)) }
+        remember(url) { resolveMediaUrl(url)?.let { AVPlayer(uRL = it) } ?: AVPlayer() }
     } else {
         null
     }

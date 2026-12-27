@@ -842,7 +842,7 @@ private fun AccountScreen(
             DarkPill("Pairing ke TV") { pairingOpen = true }
             Spacer(Modifier.height(Spacing.xxs))
             Text(
-                text = "Hubungkan TV baru ke akun ini dengan kode dari layar TV.",
+                text = "Hubungkan TV baru ke akun ini dengan memindai QR di layar TV.",
                 style = EditorialType.caption,
                 color = TextSecondary,
             )

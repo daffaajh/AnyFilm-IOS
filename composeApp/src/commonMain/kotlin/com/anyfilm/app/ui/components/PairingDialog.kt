@@ -13,15 +13,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -31,17 +29,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.anyfilm.app.data.backend.SharedBackendClient
 import com.anyfilm.app.theme.EditorialType
-import com.anyfilm.app.theme.Graphite
-import com.anyfilm.app.theme.HairlineDark
 import com.anyfilm.app.theme.Ink
 import com.anyfilm.app.theme.JazeeraOrange
 import com.anyfilm.app.theme.LiveRed
@@ -58,12 +49,11 @@ import kotlinx.coroutines.launch
 private const val PAIRING_DONE_HOLD_MS = 1_400L
 
 /**
- * Phone-side TV pairing.
+ * Phone-side TV pairing via QR scan.
  *
- * Pairing is TV-initiated only: the TV shows the QR/code and this signed-in
- * phone binds that TV to the current account with `POST /v1/pairing/complete`.
- * A phone must never call `/v1/pairing/initiate` (the backend rejects it with
- * 403 `pairing_tv_only`), so this dialog only accepts the code shown by the TV.
+ * The TV initiates a pairing session and shows the QR code. This signed-in
+ * phone scans the QR, parses `anyfilm://pair?token=…`, extracts the token and
+ * binds the TV to the current account with `POST /v1/pairing/complete`.
  */
 @Composable
 fun PairingDialog(
@@ -73,32 +63,61 @@ fun PairingDialog(
 ) {
     val client = SharedBackendClient
     val loggedIn = client.isLoggedIn
+
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var statusText by remember { mutableStateOf<String?>(null) }
-    var progress by remember { mutableStateOf(0) }
-    var codeInput by remember { mutableStateOf("") }
+    var progress by remember { mutableIntStateOf(0) }
     var doneDeviceName by remember { mutableStateOf<String?>(null) }
+    var scanResetKey by remember { mutableIntStateOf(0) }
+
     val scope = rememberCoroutineScope()
 
-    fun submitCode() {
-        val code = codeInput.trim().uppercase()
-        if (code.length < 6) {
-            error = "Masukkan 6 karakter kode dari TV."
-            return
-        }
+    fun resetToScan() {
+        busy = false
+        error = null
+        statusText = null
+        progress = 0
+        scanResetKey += 1
+    }
+
+    fun onQrScanned(qrPayload: String) {
         if (!loggedIn) {
             error = "Masuk ke akun dulu untuk menghubungkan TV."
             return
         }
         if (busy) return
+        // Parse: anyfilm://pair?token=TOKEN
+        val token = runCatching {
+            val uri = qrPayload.removePrefix("anyfilm://pair")
+            if (uri == qrPayload) {
+                // Not the expected scheme; try just token=value
+                if (qrPayload.contains("=")) {
+                    qrPayload.split("&").mapNotNull { segment ->
+                        segment.split("=", limit = 2).takeIf { it.size == 2 && it[0] == "token" }?.get(1)
+                    }.firstOrNull()
+                } else null
+            } else {
+                val query = if (uri.startsWith("?")) uri.drop(1) else uri
+                query.split("&").mapNotNull { segment ->
+                    segment.split("=", limit = 2).takeIf { it.size == 2 && it[0] == "token" }?.get(1)
+                }.firstOrNull()
+            }
+        }.getOrNull()
+
+        if (token.isNullOrBlank()) {
+            error = "QR tidak valid. Pastikan memindai QR dari TV."
+            return
+        }
+
         busy = true
         error = null
         statusText = "Menghubungkan ke TV…"
         progress = 25
+
         scope.launch {
             try {
-                val result = client.completePairing(code)
+                val result = client.completePairing(qrToken = token)
                 progress = 100
                 statusText = "Terhubung"
                 doneDeviceName = result.deviceName?.takeIf { it.isNotBlank() }
@@ -109,10 +128,9 @@ fun PairingDialog(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = e.message?.takeIf { it.isNotBlank() } ?: "Kode pairing tidak valid."
+                error = e.message?.takeIf { it.isNotBlank() } ?: "Pairing gagal. Coba lagi."
                 statusText = null
                 progress = 0
-            } finally {
                 busy = false
             }
         }
@@ -155,55 +173,35 @@ fun PairingDialog(
                     Spacer(Modifier.height(Spacing.md))
                     PairingProgressBar(progress = 100)
                 } else {
+                    // ── QR scanner ───────────────────────────────────────────────
                     Text(
-                        text = "Ketik kode 6 karakter yang tampil saat TV membuka layar pairing.",
+                        text = if (!loggedIn) "Masuk ke akun dulu untuk menghubungkan TV."
+                        else "Tampilkan QR di layar TV lalu arahkan kamera ke QR.",
                         style = EditorialType.caption,
                         color = TextSecondary,
                         textAlign = TextAlign.Center,
                     )
                     Spacer(Modifier.height(Spacing.md))
-                    BasicTextField(
-                        value = codeInput,
-                        onValueChange = { raw ->
-                            codeInput = raw.uppercase().filter { it.isLetterOrDigit() }.take(6)
-                            error = null
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        textStyle = EditorialType.headlineMd.copy(
-                            color = TextHeadline,
-                            letterSpacing = 6.sp,
-                            textAlign = TextAlign.Center,
-                        ),
-                        singleLine = true,
-                        cursorBrush = SolidColor(JazeeraOrange),
-                        keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.Characters,
-                            keyboardType = KeyboardType.Ascii,
-                            imeAction = ImeAction.Done,
-                        ),
-                        decorationBox = { innerTextField ->
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(Spacing.sm))
-                                        .background(Graphite)
-                                        .padding(horizontal = Spacing.md, vertical = Spacing.sm),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (codeInput.isEmpty()) {
-                                        Text("ABC123", style = EditorialType.headlineMd, color = TextSecondary)
-                                    }
-                                    innerTextField()
-                                }
-                                Spacer(Modifier.height(Spacing.xs))
-                                HorizontalDivider(color = HairlineDark)
-                            }
-                        },
-                    )
+
+                    key(scanResetKey) {
+                        QrScannerView(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(280.dp),
+                            onQrScanned = { payload ->
+                                if (!busy) onQrScanned(payload)
+                            },
+                        )
+                    }
+
                     error?.let { message ->
                         Spacer(Modifier.height(Spacing.sm))
-                        Text(message, style = EditorialType.caption, color = LiveRed, textAlign = TextAlign.Center)
+                        Text(
+                            message,
+                            style = EditorialType.caption,
+                            color = LiveRed,
+                            textAlign = TextAlign.Center,
+                        )
                     }
                     if (statusText != null) {
                         Spacer(Modifier.height(Spacing.md))
@@ -211,9 +209,9 @@ fun PairingDialog(
                         Spacer(Modifier.height(Spacing.xs))
                         Text(text = statusText.orEmpty(), style = EditorialType.caption, color = TextSecondary)
                     }
-                    Spacer(Modifier.height(Spacing.md))
-                    DarkPill(if (busy) "Menghubungkan…" else "Hubungkan") {
-                        if (!busy) submitCode()
+                    if (error != null && !busy) {
+                        Spacer(Modifier.height(Spacing.md))
+                        DarkPill("Scan lagi") { resetToScan() }
                     }
                 }
             }
@@ -239,7 +237,7 @@ private fun PairingProgressBar(progress: Int) {
             .fillMaxWidth()
             .height(4.dp)
             .clip(CircleShape)
-            .background(Graphite),
+            .background(Color(0xFF323232)),
     ) {
         Box(
             modifier = Modifier

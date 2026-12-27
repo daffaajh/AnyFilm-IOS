@@ -67,6 +67,7 @@ import com.anyfilm.app.data.provider.HlsVariant
 import com.anyfilm.app.data.provider.MovieBoxDetailExtras
 import com.anyfilm.app.data.provider.SharedAniFamClient
 import com.anyfilm.app.data.provider.MovieBoxDub
+import com.anyfilm.app.data.provider.MovieBoxSeason
 import com.anyfilm.app.data.provider.MovieBoxSubtitle
 import com.anyfilm.app.data.provider.PlayStream
 import com.anyfilm.app.data.provider.SharedMovieBoxClient
@@ -143,8 +144,16 @@ fun PlayerScreen(
     val historyId = request.subjectId ?: request.streamUrl
     var currentSe by remember(request) { mutableStateOf(request.se) }
     var currentEp by remember(request) { mutableStateOf(request.ep) }
+    var seasons by remember(request) { mutableStateOf<List<MovieBoxSeason>>(emptyList()) }
     var episodeNumbers by remember(request) { mutableStateOf(request.episodeNumbers) }
+    var aniFamEpisodeIds by remember(request) { mutableStateOf(request.aniFamEpisodeIds) }
+    var isSeriesResolved by remember(request) {
+        mutableStateOf(
+            request.isSeries || request.episodeNumbers.isNotEmpty() || request.aniFamEpisodeIds.isNotEmpty(),
+        )
+    }
     var autoNext by remember(request) { mutableStateOf(true) }
+    var autoAdvanceArmed by remember(request) { mutableStateOf(true) }
     var pendingSeekMs by remember(request) {
         mutableStateOf(WatchHistory.resumeFor(historyId, currentSe, currentEp)?.positionMs ?: 0L)
     }
@@ -178,7 +187,6 @@ fun PlayerScreen(
     var switchError by remember(request) { mutableStateOf<String?>(null) }
     // --- Pairing TV State ---
     var pairingDialogOpen by remember(request) { mutableStateOf(false) }
-    var pairingCode by remember(request) { mutableStateOf("") }
     var pairingStatus by remember(request) { mutableStateOf<String?>(null) }
     var pairingProgress by remember(request) { mutableStateOf(0) }
     var isPairing by remember(request) { mutableStateOf(false) }
@@ -199,8 +207,8 @@ fun PlayerScreen(
         onBack()
     }
 
-    val se = if (request.isSeries) currentSe else 0
-    val ep = if (request.isSeries) currentEp else 0
+    val se = if (isSeriesResolved) currentSe else 0
+    val ep = if (isSeriesResolved) currentEp else 0
     val nextEpisode = episodeNumbers.filter { it > currentEp }.minOrNull()
     val prevEpisode = episodeNumbers.filter { it < currentEp }.maxOrNull()
     // Real buffering state from the native player (duration may be indefinite on HLS).
@@ -354,20 +362,46 @@ fun PlayerScreen(
         }
     }
 
-    // "Lanjutkan menonton" / handoff / downloads may not carry episodeNumbers.
-    // Resolve them from the provider so the episode list always shows for series.
-    LaunchedEffect(request.isSeries, activeSubjectId, currentSe, episodeNumbers) {
-        if (!request.isSeries || episodeNumbers.isNotEmpty()) return@LaunchedEffect
+    // Always resolve seasons & episodes for series (and AniFam) so the Season +
+    // Episode picker works even from Continue Watching, Handoff, or when only
+    // S1 episodes were passed from DetailScreen.
+    LaunchedEffect(activeSubjectId, request.isSeries, request.provider, reload) {
         val sid = activeSubjectId ?: return@LaunchedEffect
-        try {
-            val parsed = parseSeasons(SharedMovieBoxClient.seasonInfo(sid))
-            val maxEp = parsed.firstOrNull { it.se == currentSe }?.maxEp
-                ?: parsed.firstOrNull()?.maxEp ?: 0
-            if (maxEp > 0) episodeNumbers = (1..maxEp).toList()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            // Leave list empty if the provider cannot resolve seasons.
+        when (request.provider) {
+            Provider.MovieBox -> {
+                if (!request.isSeries && !isSeriesResolved && episodeNumbers.isEmpty()) return@LaunchedEffect
+                try {
+                    val parsed = parseSeasons(SharedMovieBoxClient.seasonInfo(sid))
+                    if (parsed.isNotEmpty()) {
+                        seasons = parsed
+                        isSeriesResolved = true
+                        val active = parsed.firstOrNull { it.se == currentSe } ?: parsed.first()
+                        if (active.se != currentSe && episodeNumbers.isEmpty()) currentSe = active.se
+                        if (episodeNumbers.isEmpty()) episodeNumbers = (1..active.maxEp).toList()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Keep any pre-populated episodeNumbers if seasonInfo fails.
+                }
+            }
+            Provider.AniFam -> {
+                if (episodeNumbers.isNotEmpty() && aniFamEpisodeIds.isNotEmpty()) return@LaunchedEffect
+                val animeId = sid.toIntOrNull() ?: return@LaunchedEffect
+                try {
+                    val list = SharedAniFamClient.episodes(animeId).sortedBy { it.number }
+                    if (list.isNotEmpty()) {
+                        episodeNumbers = list.map { it.number }
+                        aniFamEpisodeIds = list.associate { it.number to it.id }
+                        isSeriesResolved = true
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Keep existing list if AniFam episodes endpoint fails.
+                }
+            }
+            Provider.Archive -> Unit
         }
     }
 
@@ -447,24 +481,52 @@ fun PlayerScreen(
         )
     }
 
+    fun selectSeason(targetSe: Int) {
+        if (targetSe == currentSe) return
+        val season = seasons.firstOrNull { it.se == targetSe } ?: return
+        autoNext = false
+        autoAdvanceArmed = false
+        currentSe = targetSe
+        currentEp = 1
+        episodeNumbers = (1..season.maxEp).toList()
+        pendingSeekMs = WatchHistory.resumeFor(historyId, targetSe, 1)?.positionMs ?: 0L
+        selectedSubtitle = null
+        cues = emptyList()
+        loadError = null
+    }
+
     fun goToEpisode(target: Int) {
         if (target == currentEp) return
+        val aniFamEpisodeId = if (request.provider == Provider.AniFam) {
+            aniFamEpisodeIds[target] ?: return
+        } else {
+            null
+        }
         autoNext = false
+        autoAdvanceArmed = false
         currentEp = target
-        if (request.provider == Provider.AniFam) {
-            val episodeId = request.aniFamEpisodeIds[target] ?: return
+        pendingSeekMs = 0L
+        selectedSubtitle = null
+        cues = emptyList()
+        loadError = null
+        if (request.provider == Provider.AniFam && aniFamEpisodeId != null) {
             scope.launch {
-                runCatching {
-                    val play = SharedAniFamClient.play(episodeId, request.aniFamTrack)
+                try {
+                    val play = SharedAniFamClient.play(aniFamEpisodeId, request.aniFamTrack)
                         ?: error("Stream tidak tersedia untuk E$target")
                     val source = play.sources.firstOrNull { it.url.isNotBlank() }
                         ?: error("Server tidak memberi stream")
+                    if (currentEp != target) return@launch
                     streamUrl = source.url
                     streamCookie = source.headers.entries.joinToString("; ") { "${it.key}=${it.value}" }
                     subtitles = source.subtitles.map { MovieBoxSubtitle(lanName = it.label, url = it.url) }
                     selectedSubtitle = null
                     cues = emptyList()
-                }.onFailure { loadError = it.message ?: "Gagal memuat episode" }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    if (currentEp == target) loadError = e.message ?: "Gagal memuat episode"
+                }
             }
         }
     }
@@ -510,15 +572,24 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(currentEp) { autoNext = true }
+    LaunchedEffect(currentSe, currentEp) {
+        autoNext = true
+        autoAdvanceArmed = true
+    }
 
     // Auto-next a couple of seconds before the episode ends.
     LaunchedEffect(controller) {
         snapshotFlow { controller.state.positionMs to controller.state.durationMs }
             .collect { (position, duration) ->
-                if (!autoNext || duration <= 0) return@collect
+                if (duration <= 0) return@collect
+                if (position < duration - 3_000) {
+                    autoAdvanceArmed = true
+                    return@collect
+                }
+                if (!autoNext || !autoAdvanceArmed) return@collect
                 if (position >= duration - 2_000) {
                     val next = episodeNumbers.filter { it > currentEp }.minOrNull() ?: return@collect
+                    autoAdvanceArmed = false
                     goToEpisode(next)
                 }
             }
@@ -557,7 +628,7 @@ fun PlayerScreen(
             throw e
         } catch (e: Exception) {
             val message = e.message.orEmpty()
-            if (isDeviceBusyError(message)) {
+            if (isDeviceBusyError(e)) {
                 val busyError = e as? BackendException
                 busyDeviceName = busyError?.activeDeviceName?.takeIf { it.isNotBlank() }
                     ?: activeDeviceName(message)
@@ -584,7 +655,7 @@ fun PlayerScreen(
                 val message = e.message.orEmpty()
                 // Session moved to another device: stop heartbeating and never
                 // stop that device's stream on dispose.
-                if (isSessionLostError(message)) {
+                if (isSessionLostError(e)) {
                     backendSessionActive = false
                     val busyError = e as? BackendException
                     val ownerId = busyError?.activeDeviceId
@@ -1056,24 +1127,38 @@ fun PlayerScreen(
                 if (inIntro && introEnd != null) {
                     item { DarkPill("Lewati intro") { controller.seekTo(introEnd * 1000L) } }
                 }
-                if (episodeNumbers.isNotEmpty()) {
+                if (isSeriesResolved || seasons.isNotEmpty() || episodeNumbers.isNotEmpty()) {
                     item {
                         ChoicePill("Episode", selected = showEpisodes) { showEpisodes = !showEpisodes }
                     }
                 }
             }
 
-            if (showEpisodes && episodeNumbers.isNotEmpty()) {
-                Spacer(Modifier.height(Spacing.md))
-                SectionEyebrow("Daftar episode")
-                Spacer(Modifier.height(Spacing.xs))
-                LazyColumn(
-                    state = episodeListState,
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp),
-                ) {
-                    items(episodeNumbers) { number ->
-                        EpisodeRow(number = number, current = number == currentEp) {
-                            goToEpisode(number)
+            if (showEpisodes && (seasons.isNotEmpty() || episodeNumbers.isNotEmpty())) {
+                if (seasons.size > 1) {
+                    Spacer(Modifier.height(Spacing.md))
+                    SectionEyebrow("Season")
+                    Spacer(Modifier.height(Spacing.xs))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                        items(seasons, key = { it.se }) { season ->
+                            ChoicePill("S${season.se}", selected = season.se == currentSe) {
+                                selectSeason(season.se)
+                            }
+                        }
+                    }
+                }
+                if (episodeNumbers.isNotEmpty()) {
+                    Spacer(Modifier.height(Spacing.md))
+                    SectionEyebrow(if (seasons.size > 1) "Daftar episode · S$currentSe" else "Daftar episode")
+                    Spacer(Modifier.height(Spacing.xs))
+                    LazyColumn(
+                        state = episodeListState,
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp),
+                    ) {
+                        items(episodeNumbers) { number ->
+                            EpisodeRow(number = number, current = number == currentEp) {
+                                goToEpisode(number)
+                            }
                         }
                     }
                 }
@@ -1492,17 +1577,34 @@ private fun mergeDubOptions(current: List<DubOption>, extrasDubs: List<MovieBoxD
     return result
 }
 
-/** The backend's 409 ("another device is streaming") arrives as an exception message. */
-private fun isDeviceBusyError(message: String): Boolean =
-    message.contains("sedang menonton", ignoreCase = true) ||
-        message.contains("device_busy", ignoreCase = true) ||
-        message.contains("409")
+/**
+ * True only when the backend rejected playback because another device owns the
+ * active stream (`device_busy`). Other 409 codes such as `source_not_supported`
+ * must never block local playback or show a fake conflict card.
+ */
+private fun isDeviceBusyError(error: Throwable): Boolean {
+    val backend = error as? BackendException
+    if (backend != null) {
+        if (backend.code.equals("device_busy", ignoreCase = true)) return true
+        if (backend.code.isNotBlank() && !backend.code.startsWith("http_")) return false
+    }
+    val message = error.message.orEmpty()
+    return message.contains("sedang menonton", ignoreCase = true) ||
+        message.contains("device_busy", ignoreCase = true)
+}
 
 /** Heartbeat 409: this device no longer owns the account's session. */
-private fun isSessionLostError(message: String): Boolean =
-    message.contains("Tidak ada sesi aktif", ignoreCase = true) ||
+private fun isSessionLostError(error: Throwable): Boolean {
+    val backend = error as? BackendException
+    if (backend != null) {
+        if (backend.code.equals("source_not_supported", ignoreCase = true)) return false
+        if (backend.code.equals("device_busy", ignoreCase = true)) return true
+    }
+    val message = error.message.orEmpty()
+    return message.contains("Tidak ada sesi aktif", ignoreCase = true) ||
         message.contains("sedang menonton", ignoreCase = true) ||
         message.contains("device_busy", ignoreCase = true)
+}
 
 /** Pull the device name out of "Akun ini sedang menonton di <device>. ...". */
 private fun activeDeviceName(message: String): String {

@@ -26,6 +26,10 @@ fun mediaHeaders(
             lower.startsWith("origin=") -> if (!dropBrowserOrigin) {
                 headers["Origin"] = pair.substringAfter('=').trim()
             }
+            lower.startsWith("cookie=") -> {
+                val value = pair.substringAfter('=').trim()
+                if (value.isNotEmpty()) extraCookies.add(value)
+            }
             else -> extraCookies.add(pair)
         }
     }

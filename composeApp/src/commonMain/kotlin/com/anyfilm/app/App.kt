@@ -217,7 +217,7 @@ fun App() {
                     resourceId = session.resourceId ?: known?.resourceId,
                     se = session.se ?: known?.se ?: 1,
                     ep = session.ep ?: known?.ep ?: 1,
-                    isSeries = session.isSeries ?: known?.isSeries ?: false,
+                    isSeries = session.isSeries ?: known?.isSeries ?: ((session.se ?: 0) > 1 || (session.ep ?: 0) > 1),
                     cookie = session.cookie.ifBlank { known?.cookie.orEmpty() },
                     posterUrl = session.posterUrl.ifBlank { known?.posterUrl.orEmpty() },
                 )
@@ -287,7 +287,7 @@ fun App() {
                                         resourceId = entry.resourceId,
                                         se = entry.se,
                                         ep = entry.ep,
-                                        isSeries = entry.isSeries,
+                                        isSeries = entry.isSeries || entry.se > 1 || entry.ep > 1,
                                         cookie = entry.cookie,
                                         posterUrl = entry.posterUrl,
                                     ),
