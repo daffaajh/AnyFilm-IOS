@@ -137,11 +137,15 @@ fun parseSeasons(raw: String): List<MovieBoxSeason> {
         val maxEp = obj.number("maxEp") ?: obj.number("episodeCount") ?: obj.number("totalEpisode") ?: 0
         val resolutions = (obj["resolutions"] as? JsonArray)?.mapNotNull { item ->
             when (item) {
-                is JsonPrimitive -> item.content.trim().toIntOrNull()
-                is JsonObject -> item.number("resolution") ?: item.number("height")
+                is JsonPrimitive -> item.content.resolutionOrNull()
+                is JsonObject -> item.text("resolution")?.resolutionOrNull()
+                    ?: item.text("height")?.resolutionOrNull()
+                    ?: item.text("quality")?.resolutionOrNull()
+                    ?: item.number("resolution")
+                    ?: item.number("height")
                 else -> null
             }
-        }.orEmpty().filter { it > 0 }.distinct().sorted()
+        }.orEmpty().filter { it > 0 }.distinct().sortedDescending()
         if (se <= 0 || maxEp <= 0) null else MovieBoxSeason(se, maxEp, resolutions)
     }
 }
@@ -262,19 +266,20 @@ data class PlayStream(
 
     /**
      * Best known height: the `resolutions` list first, then the single
-     * `resolution`/`quality`/`height` fields, then a `/NNNp/` URL segment.
+     * `resolution`/`quality`/`height` fields, then URL patterns (e.g. `/2160p/`, `_4k.`).
      */
     val resolution: Int
         get() = resolutions.resolutionListOrNull()
             ?: resolutionField.resolutionListOrNull()
-            ?: quality.resolutionOrNull()
+            ?: quality.resolutionListOrNull()
             ?: height.resolutionOrNull()
-            ?: URL_RESOLUTION.find(url)?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it in 1..4320 }
+            ?: url.urlResolutionOrNull()
             ?: 0
 
     val label: String
         get() = when {
             format.equals("Auto", ignoreCase = true) -> "Auto"
+            resolution >= 2160 -> "4K / ${resolution}p"
             resolution > 0 -> "${resolution}p"
             else -> format.ifBlank { "Auto" }
         }
@@ -296,16 +301,40 @@ data class PlayStream(
         }
 }
 
-private val URL_RESOLUTION = Regex("""/(\d{3,4})p/""", RegexOption.IGNORE_CASE)
+private val URL_RESOLUTION = Regex("""(?:^|[/_\-.?&=])(\d{3,4})p(?:[/_\-.?&#]|$)""", RegexOption.IGNORE_CASE)
+private val URL_4K_RESOLUTION = Regex("""(?:^|[/_\-.?&=])4k(?:[/_\-.?&#]|$)""", RegexOption.IGNORE_CASE)
+private val URL_QUERY_RESOLUTION = Regex("""(?:resolution|height|quality|res)=(\d{3,4})p?(?:[&#]|$)""", RegexOption.IGNORE_CASE)
+private val DIMENSIONS_RESOLUTION = Regex("""\b\d{3,4}\s*[x×]\s*(\d{3,4})\b""", RegexOption.IGNORE_CASE)
+private val INLINE_P_RESOLUTION = Regex("""\b(\d{3,4})\s*p\b""", RegexOption.IGNORE_CASE)
+
+private fun String.urlResolutionOrNull(): Int? {
+    URL_RESOLUTION.find(this)?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it in 144..4320 }?.let { return it }
+    URL_QUERY_RESOLUTION.find(this)?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it in 144..4320 }?.let { return it }
+    if (URL_4K_RESOLUTION.containsMatchIn(this)) return 2160
+    return null
+}
 
 private fun String.resolutionOrNull(): Int? {
-    val text = trim().trimEnd('p', 'P')
+    val raw = trim()
+    if (raw.isEmpty()) return null
+    val lower = raw.lowercase()
+    if (lower == "4k" || lower == "uhd" || lower.contains("4k") || lower.contains("uhd")) return 2160
+    if (lower == "2k" || lower == "qhd" || lower.contains("qhd")) return 1440
+    DIMENSIONS_RESOLUTION.find(raw)?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it in 144..4320 }?.let { return it }
+    INLINE_P_RESOLUTION.find(raw)?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it in 144..4320 }?.let { return it }
+    val text = raw.trimEnd('p', 'P')
     val value = text.toIntOrNull() ?: text.toDoubleOrNull()?.toInt()
-    return value?.takeIf { it in 1..4320 }
+    if (value != null && value in 144..4320) return value
+    return when {
+        lower == "fhd" || lower == "full hd" || lower == "fullhd" -> 1080
+        lower == "hd" -> 720
+        lower == "sd" -> 480
+        else -> null
+    }
 }
 
 private fun String.resolutionListOrNull(): Int? =
-    split(',').mapNotNull { it.resolutionOrNull() }.maxOrNull()
+    split(',', '|', ';').mapNotNull { it.resolutionOrNull() }.maxOrNull()
 
 private val PLACEHOLDER_MARKERS = listOf(
     "macdn.aoneroom.com",
@@ -441,38 +470,45 @@ fun PlayStream.isPlayable(): Boolean {
 }
 
 /**
- * Keeps only streams AVPlayer can play, best quality first. Progressive
- * renditions (e.g. 1080p/720p/480p MP4) are always preserved even when an
- * adaptive HLS master playlist is also present so 1080p is never hidden.
+ * Keeps only streams AVPlayer can play, preserving EVERY distinct resolution
+ * (2160p/4K, 1440p, 1080p, 720p, 540p, 480p, 360p, 240p, etc.) sorted highest -> lowest
+ * alongside an adaptive `Auto` HLS master playlist when present.
  */
 fun List<PlayStream>.playableStreams(): List<PlayStream> {
     val playable = map { it.recoveredMediaUrl() }.filter { it.isPlayable() }
-    val adaptiveMaster = playable
-        .filter { it.isAdaptive }
+    val adaptive = playable.filter { it.isAdaptive }
+    val adaptiveMaster = adaptive
         .sortedWith(
             compareByDescending<PlayStream> { it.url.contains("master", ignoreCase = true) }
+                .thenByDescending { it.resolution == 0 }
                 .thenByDescending { it.format.equals("HLS", ignoreCase = true) }
                 .thenBy { URL_RESOLUTION.containsMatchIn(it.url) },
         )
         .firstOrNull()
 
-    val progressive = playable
-        .filterNot { it.isAdaptive }
+    // Keep all progressive streams plus any non-master adaptive variants that carry
+    // an explicit resolution, preferring H.264 per resolution and sorting highest -> lowest.
+    val explicitStreams = playable
+        .filter { !it.isAdaptive || (it.url != adaptiveMaster?.url && it.resolution > 0) }
         .sortedWith(
-            // H.264 first: HEVC failures show up as audio-only playback.
+            // H.264 first within the same resolution so distinctBy prefers H.264 over HEVC.
             compareByDescending<PlayStream> { if (it.isH264) 1 else 0 }
                 .thenByDescending { it.resolution },
         )
         // Unknown-resolution streams are distinct URLs, not one shared "0p" bucket.
         .distinctBy { if (it.resolution > 0) "r${it.resolution}" else it.url }
+        .sortedWith(
+            compareByDescending<PlayStream> { it.resolution }
+                .thenByDescending { if (it.isH264) 1 else 0 },
+        )
 
-    if (progressive.isEmpty()) {
+    if (explicitStreams.isEmpty()) {
         return listOfNotNull(adaptiveMaster?.copy(format = "Auto"))
     }
-    return if (adaptiveMaster != null) {
-        progressive + adaptiveMaster.copy(format = "Auto")
+    return if (adaptiveMaster != null && explicitStreams.none { it.url == adaptiveMaster.url }) {
+        explicitStreams + adaptiveMaster.copy(format = "Auto")
     } else {
-        progressive
+        explicitStreams
     }
 }
 

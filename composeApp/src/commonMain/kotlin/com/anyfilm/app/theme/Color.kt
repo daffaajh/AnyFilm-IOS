@@ -6,7 +6,7 @@ import androidx.compose.ui.graphics.Color
 // Everything else (Theme.kt, screens, components) consumes semantic tokens.
 
 // ── Al Jazeera brand palette (DESIGN.md) ──────────────────────────────────
-val JazeeraOrange = Color(0xFFFA9000) // identity only: logo block + eyebrow bar
+val JazeeraOrange = Color(0xFF3B82F6) // Cinema Electric Blue brand accent (legacy token name preserved)
 val LiveRed = Color(0xFFC31833)       // live / breaking state only
 val Ink = Color(0xFF000000)
 val Charcoal = Color(0xFF333333)
@@ -75,3 +75,7 @@ val SuccessContainer = Color(0xFF0D2A1B)
 val OnSuccessContainer = Color(0xFFB7EACB)
 val Warning = Amber
 val OnWarning = Ink
+
+// ── Cinema Electric Blue accent aliases ──────────────────────────────────
+val TvCinemaBlue = Color(0xFF3B82F6)     // primary Cinema Electric Blue highlight / progress
+val TvCinemaBlueSoft = Color(0x293B82F6) // soft Cinema Electric Blue pill / ambient tint
